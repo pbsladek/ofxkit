@@ -1,0 +1,134 @@
+["account_listing_aggregation.ofx"]
+source = "ofxparse-0.21"
+purpose = "Multiple account descriptions and institutions"
+sha256 = "f1065815bbb3bf52f271f90516a94bdca1c0ea112ab291e798b557cfad2cd1e5"
+
+["anzcc.ofx"]
+source = "ofxparse-0.21"
+purpose = "XML card statement with processing instructions"
+sha256 = "15e18b730f318fe3acc5057d71ad3bbe5294145001c40b0bf1cd3c34c1524fbd"
+
+["bank_medium.ofx"]
+source = "ofxparse-0.21"
+purpose = "Bank balances, routing fields and transactions"
+sha256 = "e6ed4c5942895b0dc4c938af8f4b14c07d135dcdf19410aa820358ff2a4c357b"
+
+["bank_small.ofx"]
+source = "ofxparse-0.21"
+purpose = "Empty statement response"
+sha256 = "0e41a5ff14bc4b5bfc81c12c36e88f7c7846d7dda4c029e65876fbaa65b82505"
+
+["checking.ofx"]
+source = "ofxparse-0.21"
+purpose = "SGML writer round trip and sign-on fields"
+sha256 = "a79aec0c53b4a335582cff8d2ae5953f85f4b54e791f5a1604df8485a82783fd"
+
+["error_message.ofx"]
+source = "ofxparse-0.21"
+purpose = "Server failure response"
+sha256 = "d38da3e2cc36588781216e1d07bdfe062e4cd468f4a1cb9c2b3afcbe8162b607"
+
+["fail_nice/date_missing.ofx"]
+source = "ofxparse-0.21"
+purpose = "Missing, empty and invalid posting dates"
+sha256 = "baa02d8a308ce090769e21abb626c2812fbd54cda06aad147e1c1134f8f63035"
+
+["fail_nice/decimal_error.ofx"]
+source = "ofxparse-0.21"
+purpose = "Invalid amount in recovery mode"
+sha256 = "f1c5261045cde47e277deabd044711bfcf2c03dec48040cae53ea9b400997984"
+
+["fail_nice/empty_balance.ofx"]
+source = "ofxparse-0.21"
+purpose = "Blank ledger and available balances"
+sha256 = "d647b3755f1d7c8d69ff0a91038ad910c100550e356bfeb7cc5a8fa99f95632e"
+
+["fidelity-savings.ofx"]
+source = "ofxparse-0.21"
+purpose = "Brokerage cash transactions"
+sha256 = "c86c585738fbbaec9ff7735740f2f8f832e492d301d8f55b76e6579a676eb588"
+
+["fidelity.ofx"]
+source = "ofxparse-0.21"
+purpose = "Investment balances, positions and securities"
+sha256 = "9d4adc6e1d1ad78f5d1a003468346811568eea2513a95ec0c56e187f2487ea01"
+
+["investment_401k.ofx"]
+source = "ofxparse-0.21"
+purpose = "Transfers and fund purchases"
+sha256 = "c5b8b2d72ae8fe241db04838732dfa94af04d9f615873604d3e1eec0ef62febc"
+
+["investment_medium.ofx"]
+source = "ofxparse-0.21"
+purpose = "Multiple brokerage cash entries"
+sha256 = "daa2489e967d261d76dd66e8c7b1705ab0150e73be2f0e215efac220785e1ad7"
+
+["multiple_accounts.ofx"]
+source = "ofxparse-0.21"
+purpose = "Two empty transaction lists"
+sha256 = "d6e88ca5ad04b660108fc16b7a8a37f539514fe6b504f0be01487bc094ecfd7c"
+
+["multiple_accounts2.ofx"]
+source = "ofxparse-0.21"
+purpose = "Multiple bank account identifiers"
+sha256 = "d6e88ca5ad04b660108fc16b7a8a37f539514fe6b504f0be01487bc094ecfd7c"
+
+["ofx-v102-empty-tags.ofx"]
+source = "ofxparse-0.21"
+purpose = "Empty required and optional SGML fields"
+sha256 = "721f6d24bc30294104ea0441ce0653a75e03f6eb5a30c532b7c7ba067d40bc5b"
+
+["signon_fail.ofx"]
+source = "ofxparse-0.21"
+purpose = "Failed sign-on"
+sha256 = "a3315ef57c16af6b32322c5070695122a7312f79f293ac379bebe9a410c01504"
+
+["signon_success.ofx"]
+source = "ofxparse-0.21"
+purpose = "Successful sign-on"
+sha256 = "e55779aa414a83d900081919f00157b4770e3d4cd328859203ac8efd5a644c45"
+
+["signon_success_no_message.ofx"]
+source = "ofxparse-0.21"
+purpose = "Missing optional status message"
+sha256 = "1d00718215caf08205aebb75bc25259d062c2e3b99d204159a5041a59cd38dd0"
+
+["suncorp.ofx"]
+source = "ofxparse-0.21"
+purpose = "CDATA payee and memo"
+sha256 = "07634c16e2bf72f8b132ee00635245d1bab04c5f0cfb0859873dba68d0305628"
+
+["synthetic/brokerage.ofx"]
+source = "OFX 2.3 section 13.12"
+purpose = "Stock purchase, transfer to a bank and market value"
+sha256 = "53801f61a39d7a9ca09e55991e7d73fb23670fe67b5b609e940f6a5cb7eb717c"
+
+["synthetic/card.qfx"]
+source = "OFX 1.0.2"
+purpose = "Legacy card statement with a UTC offset"
+sha256 = "2d201a4067db4b926f75a4118db36c8baab65dcab0514d5799de76c6559c6818"
+
+["synthetic/mixed.ofx"]
+source = "OFX 2.3 sections 11.14 and 16.5"
+purpose = "Bank and credit card responses with shared FITID and minute precision"
+sha256 = "fe4c75f83d54b07d728e497f320f0465cbd14f8183b5d6f7cc8585ca7077486d"
+
+["td_ameritrade.ofx"]
+source = "ofxparse-0.21"
+purpose = "Debt and stock positions"
+sha256 = "57729cd9511dde162b2e0a1084ac5ed83633c33cee6b948fc9d79d180b90ec45"
+
+["tiaacref.ofx"]
+source = "ofxparse-0.21"
+purpose = "Retirement transfer and positions"
+sha256 = "7c39e927e5ed3f6f06f270fc59ed23cc917386c811cdcd7866e5df4ca46014cd"
+
+["vanguard.ofx"]
+source = "ofxparse-0.21"
+purpose = "Unclosed SGML fields"
+sha256 = "8333f1e42d95ebe967712d16dbea64c83bb2330b937b346bb18a15031a64018c"
+
+["vanguard401k.ofx"]
+source = "ofxparse-0.21"
+purpose = "Contribution source on transfers"
+sha256 = "6bde311e540cc3bd668846805e2a6ff1e1d2f4440c370cf6a04f68d0f2c7faa1"

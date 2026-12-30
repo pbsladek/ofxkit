@@ -1,0 +1,2 @@
+tests/fixtures/**/*.ofx -text
+tests/fixtures/**/*.qfx -text

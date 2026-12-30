@@ -1,0 +1,46 @@
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"
+
+[project]
+name = "ofxkit"
+version = "0.1.0"
+description = "Parse OFX and QFX bank, credit card, and investment statements"
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE", "AUTHORS"]
+dependencies = ["beautifulsoup4>=4.12"]
+
+[dependency-groups]
+dev = [
+    "coverage>=7.10",
+    "hypothesis>=6.140",
+    "mypy>=1.19",
+    "pytest>=8",
+    "ruff>=0.11",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+extend-exclude = ["src/ofxkit/mcc.py"]
+
+[tool.uv.build-backend]
+source-include = ["docs/**/*.md"]
+source-exclude = ["tests/"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["src/ofxkit", "tests", "scripts"]
+
+[tool.coverage.run]
+branch = true
+source = ["ofxkit"]
+
+[tool.coverage.report]
+precision = 2
+show_missing = true
+fail_under = 95
