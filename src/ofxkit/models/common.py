@@ -1,26 +1,33 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
-from enum import StrEnum
-from xml.etree.ElementTree import Element
+from typing import ClassVar
 
-
-class AccountType(StrEnum):
-    BANK = "bank"
-    CREDIT_CARD = "credit_card"
-    INVESTMENT = "investment"
+from .._preservation import Preserved, ResponseState
+from ..enums import AccountKind, BankAccountType
+from ._checks import checked_decimals
 
 
 @dataclass(slots=True, kw_only=True, repr=False)
-class AccountRef:
-    _source: Element | None = field(default=None, compare=False, repr=False)
-    kind: AccountType
+class BankAccountRef(Preserved):
+    kind: ClassVar[AccountKind] = AccountKind.BANK
     account_id: str | None = None
     routing_number: str | None = None
     branch_id: str | None = None
-    account_type: str | None = None
+    account_type: BankAccountType | str | None = None
     account_key: str | None = None
 
 
+@dataclass(slots=True, kw_only=True, repr=False)
+class CreditCardAccountRef(Preserved):
+    kind: ClassVar[AccountKind] = AccountKind.CREDIT_CARD
+    account_id: str | None = None
+    account_key: str | None = None
+
+
+type TransferDestination = BankAccountRef | CreditCardAccountRef
+
+
+@checked_decimals
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Currency:
     symbol: str | None
@@ -34,8 +41,7 @@ class Institution:
 
 
 @dataclass(slots=True, kw_only=True, frozen=True, repr=False)
-class Status:
-    _source: Element | None = field(default=None, compare=False, repr=False)
+class Status(Preserved):
     code: int
     severity: str | None = None
     message: str | None = None
@@ -46,8 +52,7 @@ class Status:
 
 
 @dataclass(slots=True, kw_only=True, frozen=True, repr=False)
-class Signon:
-    _source: Element | None = field(default=None, compare=False, repr=False)
+class SignOn(Preserved):
     status: Status
     server_time: str | None = None
     language: str | None = None
@@ -57,8 +62,7 @@ class Signon:
 
 
 @dataclass(slots=True, kw_only=True, frozen=True, repr=False)
-class Response:
-    _source: Element | None = field(default=None, compare=False, repr=False)
+class Response(ResponseState):
     transaction_id: str | None = None
     status: Status | None = None
 
@@ -67,13 +71,4 @@ class Response:
 class UnmatchedResponse(Response):
     """A response with no corresponding statement, such as a server error."""
 
-    kind: AccountType
-
-
-@dataclass(slots=True, kw_only=True, frozen=True)
-class Diagnostic:
-    """A rejected record's tag, zero-based source index and safe error message."""
-
-    tag: str
-    index: int
-    error: str
+    kind: AccountKind

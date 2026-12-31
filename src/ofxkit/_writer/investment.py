@@ -1,7 +1,8 @@
 from xml.etree.ElementTree import Element
 
-from ._wire import Builder, Value, child
-from .models import (
+from .._codec.tags import POSITIONS, SECURITIES, TRADES
+from .._validation.rules import field_order
+from ..models import (
     InvestmentStatement,
     InvestmentTransaction,
     Position,
@@ -9,8 +10,7 @@ from .models import (
     Security,
     SecurityId,
 )
-from .parser.investment import POSITIONS, SECURITIES, TRADES
-from .parser.standard import field_order
+from .wire import Builder, Value, child
 
 
 def _id(b: Builder, identifier: SecurityId | None) -> Element | None:
@@ -20,7 +20,7 @@ def _id(b: Builder, identifier: SecurityId | None) -> Element | None:
 
 
 def trade(b: Builder, entry: InvestmentTransaction) -> Element:
-    kind = entry.transaction_type.lower()
+    kind = entry.type.lower()
     if kind not in TRADES:
         raise ValueError("Unknown investment transaction type")
     source = entry._source
@@ -36,7 +36,7 @@ def trade(b: Builder, entry: InvestmentTransaction) -> Element:
     header = b.node(
         "INVTRAN",
         child(body, "invtran"),
-        FITID=entry.id,
+        FITID=entry.fitid,
         SRVRTID=entry.server_id,
         DTTRADE=entry.trade_date,
         DTSETTLE=entry.settlement_date,

@@ -3,10 +3,11 @@
 import re
 from xml.etree.ElementTree import Element
 
-from ..exceptions import ParseError
-from ..models import Issue, QfxExtension
-from .investment import POSITIONS, SECURITIES, TRADES
-from .standard import validate
+from ._codec.tags import POSITIONS, SECURITIES, TRADES
+from ._validation.rules import validate
+from .diagnostics import Diagnostic
+from .exceptions import ParseError
+from .models import QfxExtension
 
 _CREDENTIALS = {"USERPASS", "USERKEY", "TSKEYEXPIRE", "SESSCOOKIE", "ACCESSKEY"}
 _IDS = {"INTU.BID", "INTU.USERID"}
@@ -75,46 +76,46 @@ def _check_extension(node: Element) -> None:
             raise ParseError("Invalid QFX extension structure")
 
 
-def validate_qfx(
-    root: Element, version: str, *, qfx: bool, writing: bool, diagnostics: list[Issue]
+def check_institution(
+    root: Element, diagnostics: list[Diagnostic] | None = None
 ) -> None:
-    """Validate the OFX structure without letting extensions satisfy required fields."""
-    detached: list[tuple[Element, list[Element]]] = []
+    signon = root.find("SIGNONMSGSRSV1/SONRS")
+    if signon is not None and identifier(signon, "INTU.BID") is not None:
+        return
+    if diagnostics is None:
+        raise ParseError("QFX export requires INTU.BID", code="MISSING_INSTITUTION_ID")
+    diagnostics.append(Diagnostic(code="MISSING_INSTITUTION_ID"))
+
+
+def validate_qfx(
+    root: Element,
+    version: str,
+    *,
+    qfx: bool,
+    writing: bool,
+    diagnostics: list[Diagnostic],
+) -> list[tuple[Element, list[Element]]]:
+    """Validate extension subtrees separately, leaving the supplied document intact."""
+    extensions: set[Element] = set()
 
     def separate(parent: Element) -> None:
-        if any(child.tag.startswith("INTU.") for child in parent):
-            original = list(parent)
-            standard = []
-            for child in original:
-                if child.tag in _IDS and parent.tag == "SONRS":
-                    _check_extension(child)
-                    identifier(parent, child.tag)
-                elif (qfx or not writing) and _VENDOR_NAME.fullmatch(child.tag):
-                    if parent.tag not in _CONTAINERS or child.tag in _IDS:
-                        raise ParseError("Misplaced QFX extension")
-                    _check_extension(child)
-                else:
-                    standard.append(child)
-            detached.append((parent, original))
-            parent[:] = standard
         for child in parent:
-            if len(child):
+            if child.tag in _IDS and parent.tag == "SONRS":
+                _check_extension(child)
+                identifier(parent, child.tag)
+                extensions.add(child)
+            elif (qfx or not writing) and _VENDOR_NAME.fullmatch(child.tag):
+                if parent.tag not in _CONTAINERS or child.tag in _IDS:
+                    raise ParseError("Misplaced QFX extension")
+                _check_extension(child)
+                extensions.add(child)
+            elif len(child):
                 separate(child)
 
-    signon = root.find("SIGNONMSGSRSV1/SONRS")
-    if qfx and (signon is None or identifier(signon, "INTU.BID") is None):
-        if writing:
-            raise ParseError("QFX export requires INTU.BID")
-        diagnostics.append(Issue(code="MISSING_INSTITUTION_ID"))
+    if qfx:
+        check_institution(root, None if writing else diagnostics)
     separate(root)
-    validate(root, version, writing=writing or qfx)
-    for parent, original in detached:
-        if not qfx and not writing:
-            retained = set(parent)
-            original = [
-                n for n in original if n in retained or _VENDOR_NAME.fullmatch(n.tag)
-            ]
-        parent[:] = original
+    return validate(root, version, writing=writing or qfx, extensions=extensions)
 
 
 def _describe(node: Element, path: tuple[str, ...], index: int) -> QfxExtension:
@@ -131,7 +132,7 @@ def _describe(node: Element, path: tuple[str, ...], index: int) -> QfxExtension:
 
 
 def isolate(
-    root: Element, diagnostics: list[Issue]
+    root: Element, diagnostics: list[Diagnostic]
 ) -> tuple[tuple[QfxExtension, ...], list[tuple[Element, list[Element]]]]:
     """Hide nested vendor fields from OFX searches while binding the model."""
     extensions = []
@@ -151,5 +152,5 @@ def isolate(
 
     visit(root, ("OFX",))
     if extensions:
-        diagnostics.append(Issue(code="UNKNOWN_VENDOR_EXTENSION"))
+        diagnostics.append(Diagnostic(code="UNKNOWN_VENDOR_EXTENSION"))
     return tuple(extensions), detached

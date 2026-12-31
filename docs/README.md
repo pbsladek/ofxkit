@@ -9,8 +9,9 @@ compression are outside its scope.
 
 | Task | Guide |
 | --- | --- |
+| Check the Python interface, types and exceptions | [Public API](api.md) |
 | Load a file, stream or upload | [Reading statements](reading.md) |
-| Choose a validation profile or recover a malformed statement | [Profiles and recovery](reading.md#choosing-a-profile) |
+| Choose a format or recover a malformed statement | [Formats and modes](reading.md#choosing-a-format-and-mode) |
 | Find transactions, balances, positions or securities | [Report fields](models.md) |
 | Edit records, change individual tags or save a file | [Writing and editing](writing.md) |
 | Work with Intuit identifiers and extensions | [QFX rules](standards.md#qfx) |

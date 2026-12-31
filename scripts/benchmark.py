@@ -1,3 +1,5 @@
+from ofxkit import BankAccount
+
 """Measure time and peak allocations using synthetic in-memory data."""
 
 import gc
@@ -8,8 +10,9 @@ from decimal import Decimal
 from statistics import median
 from time import perf_counter
 
-from ofxkit import Account, AccountType, Position, Report, Transaction, dumps, loads
+from ofxkit import BankTransaction, Report, dumps, loads
 from ofxkit.editor import Editor
+from ofxkit.models import Position
 
 MODEL_COUNT = 10_000
 ENTRY_COUNT = 1_000
@@ -78,7 +81,7 @@ def investment_data() -> bytes:
 
 
 def parse_statement(data: bytes, *, strict: bool = True) -> Report:
-    report = loads(data, strict=strict)
+    report = loads(data, mode="strict" if strict else "compatible")
     (account,) = report.accounts
     assert account.statement is not None
     assert len(account.statement.transactions) == ENTRY_COUNT
@@ -107,17 +110,15 @@ def measure(label: str, operation: Callable[[], object]) -> None:
 def main() -> None:
     amount = Decimal("-1.23")
 
-    def transaction() -> Transaction:
-        return Transaction(
-            id="1", amount=amount, posted_date=None, transaction_type="debit"
-        )
+    def transaction() -> BankTransaction:
+        return BankTransaction(fitid="1", amount=amount, posted_date=None, type="debit")
 
     print(
         f"Python {platform.python_version()} allocation averages over {MODEL_COUNT:,} records"
     )
-    print(f"- Transaction {model_memory(transaction)} bytes")
+    print(f"- BankTransaction {model_memory(transaction)} bytes")
     print(f"- Position {model_memory(Position)} bytes")
-    print(f"- Account {model_memory(lambda: Account(kind=AccountType.BANK))} bytes")
+    print(f"- Account {model_memory(lambda: BankAccount())} bytes")
     sgml = bank_data(xml=False)
     xml = bank_data(xml=True)
     legacy = xml.replace(b"&amp;", b"&")
@@ -126,7 +127,7 @@ def main() -> None:
     bank = parse_statement(sgml)
     portfolio = parse_statement(trades)
     assert parse_statement(dumps(portfolio).encode()) == portfolio
-    editor = Editor(xml)
+    editor = Editor.loads(xml)
     assert parse_statement(dumps(report).encode()).accounts == report.accounts
     assert parse_statement(legacy, strict=False).accounts == report.accounts
     print(f"\n{ENTRY_COUNT:,} entries per statement, {RUNS} timed runs\n")
@@ -142,8 +143,8 @@ def main() -> None:
     measure("Write investment SGML", lambda: dumps(portfolio))
     measure("Write bank SGML", lambda: dumps(bank))
     measure("Write bank XML", lambda: dumps(report))
-    measure("Open bank XML in editor", lambda: Editor(xml))
-    measure("Serialize editor", lambda: str(editor))
+    measure("Open bank XML in editor", lambda: Editor.loads(xml))
+    measure("Serialize editor", lambda: editor.dumps())
 
 
 if __name__ == "__main__":

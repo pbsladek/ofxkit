@@ -1,72 +1,61 @@
-from io import StringIO
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 
-from ofxkit import (
-    Account,
-    AccountType,
-    InvalidStructureError,
-    Statement,
-    dump,
-    dumps,
-    loads,
-)
-from ofxkit.editor import Editor, TagNode
+import ofxkit
+from ofxkit import BankAccount, BankStatement, dump, dumps, loads
+from ofxkit.editor import Editor
+from ofxkit.exceptions import StructureError
 
 from .support import bank
 
 
 def test_tree_operations(tmp_path: Path) -> None:
-    doc = Editor(strict=False)
-    with pytest.raises(InvalidStructureError):
-        doc.reload_xml()
-    assert str(doc).endswith("<OFX></OFX>")
-    first = doc.add_tag("ITEM")
-    first.memo = "one"
-    second = doc.add_tag("item")
-    second.memo = "two"
-    third = doc.add_tag("item")
-    third.memo = "three"
-    assert [tag.data for tag in doc["memo"]] == ["one", "two", "three"]
-    assert len(doc) == 1
-    assert list(doc) == [[first, second, third]]
-    assert doc.item == [first, second, third]
-    assert "MEMO" in third
-    del third.memo
-    assert "memo" not in third
-    with pytest.raises(AttributeError):
-        del third.memo
-    assert isinstance(third.name, TagNode)
-    assert "name" in third
-    with pytest.raises(AttributeError):
-        _ = doc._absent
-    doc.item = [first, second]
-    assert len(doc["item"]) == 2
-    doc.item = first
-    assert doc["memo"][0].data == "one"
-    assert ["<MEMO>one", 2] in doc.format()
+    doc = Editor(mode="compatible")
+    assert doc.find("item") is None
+    assert doc.findall("item") == []
+    first = doc.add("item")
+    first.set_text("memo", "one")
+    second = doc.add("ITEM")
+    second.set_text("memo", "two")
+    third = doc.add("item")
+    third.set_text("memo", "three")
+    assert [tag.text for tag in doc.findall("memo")] == ["one", "two", "three"]
+    assert third.get_text("memo") == "three"
+    assert third.tag == "ITEM"
+    assert first.find("item") is None
+    with pytest.raises(StructureError):
+        doc.set_text("item", "ambiguous")
+    third.remove(third.findall("memo")[0])
+    assert third.get_text("memo") is None
+    assert not hasattr(third, "missing")
+    doc.remove(third)
+    assert len(doc.findall("item")) == 2
+    doc.remove(second)
+    assert doc.findall("memo")[0].text == "one"
+    assert "\t\t<MEMO>one" in doc.dumps()
     path = tmp_path / "test.qfx"
-    doc.write(path)
-    assert Editor(path, strict=False)["memo"][0].data == "one"
-    assert Editor(str(path), strict=False)["memo"][0].data == "one"
+    doc.save(path)
+    assert Editor.load(path, mode="compatible").findall("memo")[0].text == "one"
+    assert Editor.load(str(path), mode="compatible").findall("memo")[0].text == "one"
 
 
 @pytest.mark.parametrize(
     "text", ["<OFX><NAME>unclosed", "<OTHER></OTHER>", "missing root"]
 )
 def test_invalid_tree(text: str) -> None:
-    with pytest.raises(InvalidStructureError):
-        Editor(text, strict=False)
+    with pytest.raises(StructureError):
+        Editor.loads(text, mode="compatible")
 
 
 def test_editing_preserves_encoding(tmp_path: Path) -> None:
     path = tmp_path / "file.ofx"
-    doc = Editor("ENCODING:USASCII\nCHARSET:1252\n\n" + bank(), strict=False)
-    doc["stmttrn"][0].memo = "Café & Tea"
-    doc.write(path)
+    doc = Editor.loads("ENCODING:USASCII\nCHARSET:1252\n\n" + bank(), mode="compatible")
+    doc.findall("stmttrn")[0].set_text("memo", "Café & Tea")
+    doc.save(path)
     assert b"Caf\xe9 &amp; Tea" in path.read_bytes()
-    assert Editor(path, strict=False)["memo"][0].data == "Café & Tea"
+    assert Editor.load(path, mode="compatible").findall("memo")[0].text == "Café & Tea"
 
 
 def test_printer_fields_roundtrip() -> None:
@@ -77,13 +66,13 @@ def test_printer_fields_roundtrip() -> None:
             "<ORIGCURRENCY><CURRATE>1.234</CURRATE><CURSYM>EUR</CURSYM></ORIGCURRENCY>",
             date="00000000",
         ),
-        strict=False,
+        mode="compatible",
     )
-    output = StringIO()
-    dump(document, output, strict=False)
+    output = BytesIO()
+    dump(document, output, mode="compatible")
     original = document.accounts[0].statement
-    parsed = loads(output.getvalue(), strict=False).accounts[0].statement
-    assert isinstance(original, Statement) and isinstance(parsed, Statement)
+    parsed = loads(output.getvalue().decode(), mode="compatible").accounts[0].statement
+    assert isinstance(original, BankStatement) and isinstance(parsed, BankStatement)
     (before,) = original.transactions
     (after,) = parsed.transactions
     assert after.original_currency == before.original_currency
@@ -94,22 +83,22 @@ def test_printer_fields_roundtrip() -> None:
 
 
 def test_writer_after_failure() -> None:
-    report = loads(bank(), strict=False)
-    closed = StringIO()
+    report = loads(bank(), mode="compatible")
+    closed = BytesIO()
     closed.close()
     with pytest.raises(ValueError, match="closed"):
-        dump(report, closed, strict=False)
-    assert dumps(report, strict=False).endswith("</OFX>")
-    report.accounts.append(Account(kind=AccountType.BANK))
-    with pytest.raises(TypeError, match="statement"):
-        dumps(report, strict=False)
+        dump(report, closed, mode="compatible")
+    assert dumps(report, mode="compatible").endswith("</OFX>")
+    report.accounts.append(BankAccount())
+    with pytest.raises(ofxkit.SerializationError, match="statement"):
+        dumps(report, mode="compatible")
 
 
 def test_editor_handles_none_encoding(tmp_path: Path) -> None:
-    document = Editor(
-        "ENCODING:NONE\nCHARSET:NONE\n\n" + bank("<NAME>Café</NAME>"), strict=False
+    document = Editor.loads(
+        "ENCODING:NONE\nCHARSET:NONE\n\n" + bank("<NAME>Café</NAME>"), mode="compatible"
     )
     path = tmp_path / "unicode.ofx"
-    document.write(path)
+    document.save(path)
     assert "Café" in path.read_text(encoding="utf-8")
-    assert Editor(path, strict=False)["name"][0].data == "Café"
+    assert Editor.load(path, mode="compatible").findall("name")[0].text == "Café"

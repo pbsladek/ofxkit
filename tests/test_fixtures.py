@@ -2,14 +2,20 @@ from pathlib import Path
 
 import pytest
 
-from ofxkit import InvestmentStatement, Statement, Transaction, load
+from ofxkit import (
+    BankAccount,
+    BankStatement,
+    BankTransaction,
+    InvestmentStatement,
+    load,
+)
 
 from .support import MAX_BYTES, MAX_DEPTH, check_fixtures, open_file, validate_sample
 
 
 def test_empty_document() -> None:
     with open_file("bank_small.ofx") as stream:
-        report = load(stream, strict=False)
+        report = load(stream, mode="compatible")
     assert report.accounts == []
     assert report.signon is None
 
@@ -17,23 +23,27 @@ def test_empty_document() -> None:
 def test_multiple_blank_statements() -> None:
     with open_file("multiple_accounts.ofx") as stream:
         accounts = load(stream).accounts
-    assert [a.account_type for a in accounts] == ["CHECKING", "SAVINGS"]
+    assert all(isinstance(a, BankAccount) for a in accounts)
+    assert [a.account_type for a in accounts if isinstance(a, BankAccount)] == [
+        "CHECKING",
+        "SAVINGS",
+    ]
     for account in accounts:
-        assert isinstance(account.statement, Statement)
+        assert isinstance(account.statement, BankStatement)
         assert account.statement.transactions == []
 
 
 def test_investment_medium() -> None:
     with open_file("investment_medium.ofx") as stream:
-        statement = load(stream, strict=False).accounts[0].statement
+        statement = load(stream, mode="compatible").accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
     assert statement.positions == []
-    assert [t.transaction_type for t in statement.transactions] == [
+    assert [t.type for t in statement.transactions] == [
         "debit",
         "credit",
         "debit",
     ]
-    assert all(isinstance(t, Transaction) for t in statement.transactions)
+    assert all(isinstance(t, BankTransaction) for t in statement.transactions)
 
 
 @pytest.mark.parametrize(

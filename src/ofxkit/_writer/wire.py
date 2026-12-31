@@ -1,16 +1,17 @@
 import re
 from collections import defaultdict, deque
-from datetime import UTC, datetime
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from html import escape
 from xml.etree.ElementTree import Element
 
-from .parser.reader import MAX_DEPTH, check_text
-from .parser.standard import XML_START, field_order
-from .parser.values import parse_date
+from .._codec.dates import format_date
+from .._codec.decimals import format_decimal
+from .._codec.reader import MAX_DEPTH, check_text
+from .._validation.rules import XML_START, field_order
 
-type Value = Element | datetime | Decimal | str | int | None
+type Value = Element | date | Decimal | str | int | None
 _ALIASES = {
     "ACCTTYPE2": "ACCTTYPE",
     "MEMO2": "MEMO",
@@ -24,18 +25,6 @@ _TAG = re.compile(r"[A-Z_][A-Z0-9_.-]*")
 
 def child(source: Element | None, name: str) -> Element | None:
     return source.find(name) if source is not None else None
-
-
-def _amount(value: Decimal, name: str) -> str:
-    if not value.is_finite():
-        raise ValueError(f"Non-finite {name}")
-    exponent = value.as_tuple().exponent
-    if value.adjusted() >= 32 or not isinstance(exponent, int) or exponent < -32:
-        raise ValueError(f"Out-of-range {name}")
-    text = format(value, "f")
-    if len(text) > 32:
-        raise ValueError(f"Out-of-range {name}")
-    return text
 
 
 def _vendor_order(source: Element, children: list[Element]) -> list[Element]:
@@ -65,23 +54,6 @@ class Builder:
     def __init__(self, version: str, strict: bool) -> None:
         self.version = version
         self.strict = strict
-
-    def date(self, name: str, date: datetime, source: Element | None) -> str:
-        if date.utcoffset() is not None:
-            date = date.astimezone(UTC).replace(tzinfo=None)
-        if self.strict and date.microsecond % 1000:
-            raise ValueError(f"OFX requires millisecond precision for {name}")
-        if source is not None and (raw := source.findtext(name.lower())) and "[" in raw:
-            try:
-                if parse_date(raw) == date:
-                    return raw.strip()
-            except ValueError, OverflowError:
-                pass
-        value = (
-            f"{date.year:04d}{date.month:02d}{date.day:02d}"
-            f"{date.hour:02d}{date.minute:02d}{date.second:02d}.{date.microsecond:06d}"
-        )
-        return value if date.microsecond % 1000 else value[:-3]
 
     def node(
         self,
@@ -115,9 +87,10 @@ class Builder:
                 continue
             node = Element(key)
             if isinstance(value, Decimal):
-                node.text = _amount(value, key)
-            elif isinstance(value, datetime):
-                node.text = self.date(key, value, source)
+                node.text = format_decimal(value, key)
+            elif isinstance(value, date):
+                raw = source.findtext(key.lower()) if source is not None else None
+                node.text = format_date(value, strict=self.strict, original=raw)
             else:
                 node.text = str(value)
             children.append(node)
@@ -147,6 +120,8 @@ def _render(
 ) -> None:
     if depth >= MAX_DEPTH:
         raise ValueError("OFX nesting depth limit exceeded")
+    if (node.tail or "").strip():
+        raise ValueError("Mixed OFX content")
     if node.attrib:
         raise ValueError("Unexpected attributes in OFX element")
     indent = "\t" * (depth + tabs)
@@ -159,7 +134,8 @@ def _render(
             text = text.strip()
         check_text(text)
         close = end if xml or not text else ""
-        lines.append(indent + start + escape(text, quote=False) + close)
+        escaped = escape(text, quote=False).replace("\r", "&#13;")
+        lines.append(indent + start + escaped + close)
         return
     if (node.text or "").strip():
         raise ValueError("Mixed OFX content")

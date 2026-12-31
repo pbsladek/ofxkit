@@ -1,7 +1,10 @@
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
-from xml.etree.ElementTree import Element
+
+from .._preservation import Preserved
+from ..enums import InvestmentType, PositionType, SecurityType
+from ._checks import checked_decimals
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -10,14 +13,14 @@ class SecurityId:
     type: str | None = None
 
 
+@checked_decimals
 @dataclass(slots=True, kw_only=True, frozen=True, repr=False)
-class Security:
-    _source: Element | None = field(default=None, compare=False, repr=False)
+class Security(Preserved):
     id: SecurityId
-    security_type: str = "otherinfo"
+    security_type: SecurityType | str = SecurityType.OTHERINFO
     option_type: str | None = None
     strike_price: Decimal | None = None
-    expiration_date: datetime | None = None
+    expiration_date: date | None = None
     shares_per_contract: int | None = None
     debt_type: str | None = None
     par_value: Decimal | None = None
@@ -26,20 +29,20 @@ class Security:
     memo: str | None = None
 
 
+@checked_decimals
 @dataclass(slots=True, kw_only=True, repr=False)
-class BrokerageBalance:
-    _source: Element | None = field(default=None, compare=False, repr=False)
+class BrokerageBalance(Preserved):
     name: str | None = None
     balance_type: str | None = None
     description: str | None = None
     value: Decimal | None = None
 
 
+@checked_decimals
 @dataclass(slots=True, kw_only=True, repr=False)
-class InvestmentTransaction:
-    _source: Element | None = field(default=None, compare=False, repr=False)
-    transaction_type: str
-    id: str | None = None
+class InvestmentTransaction(Preserved):
+    type: InvestmentType | str
+    fitid: str | None = None
     server_id: str | None = None
     buy_type: str | None = None
     sell_type: str | None = None
@@ -58,8 +61,8 @@ class InvestmentTransaction:
     numerator: Decimal | None = None
     denominator: Decimal | None = None
     reversal_fitid: str | None = None
-    trade_date: datetime | None = None
-    settlement_date: datetime | None = None
+    trade_date: date | None = None
+    settlement_date: date | None = None
     memo: str | None = None
     security_id: SecurityId | None = None
     income_type: str | None = None
@@ -72,14 +75,14 @@ class InvestmentTransaction:
     source_401k: str | None = None
 
 
+@checked_decimals
 @dataclass(slots=True, kw_only=True, repr=False)
-class Position:
-    _source: Element | None = field(default=None, compare=False, repr=False)
+class Position(Preserved):
     security_id: SecurityId | None = None
     units: Decimal | None = None
     unit_price: Decimal | None = None
-    security_type: str = "posother"
+    security_type: PositionType | str = PositionType.POSOTHER
     held_in_account: str | None = None
     position_type: str | None = None
     market_value: Decimal | None = None
-    price_date: datetime | None = None
+    price_date: date | None = None

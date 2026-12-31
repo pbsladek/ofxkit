@@ -3,7 +3,8 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from ofxkit import ParseError, Statement, dumps, loads
+import ofxkit
+from ofxkit import BankStatement, ParseError, dumps, loads
 
 from .test_standard import BODY, ENTRY, SGML, XML
 
@@ -25,7 +26,7 @@ def test_optional_fields_follow_the_edited_record() -> None:
     )
     report = loads(source)
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     first, second = statement.transactions
     first.amount = Decimal("0.00")
     first.payee = "New & Updated"
@@ -51,15 +52,15 @@ def test_qfx_mixed_closing_tags_and_extensions() -> None:
     ) + BODY.replace("</SONRS>", "<INTU.BID>00123<INTU.USERID>DEMO</SONRS>").replace(
         "<NAME>A &amp; B</NAME>", "<NAME>Café<INTU.EXTRA>1", 1
     )
-    report = loads(data.encode("cp1252"), strict=False)
+    report = loads(data.encode("cp1252"), mode="compatible")
     assert report.signon and report.signon.intuit_id == "00123"
     assert report.signon.intuit_user_id == "DEMO"
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     assert statement.transactions[0].payee == "Café"
-    text = dumps(report, strict=False)
+    text = dumps(report, mode="compatible")
     assert "<INTU.EXTRA>1" in text
-    assert loads(text, strict=False) == report
+    assert loads(text, mode="compatible") == report
     with pytest.raises(ParseError):
         dumps(report)
 
@@ -81,14 +82,16 @@ def test_qfx_xml_partial_instructions_and_vendor_metadata() -> None:
     )
     with pytest.raises(ParseError):
         loads(source)
-    report = loads(source, strict=False)
+    report = loads(source, mode="compatible")
     assert report.headers["VERSION"] == "230"
     assert report.signon and report.signon.intuit_id == "00020"
-    text = dumps(report, strict=False)
+    text = dumps(report, mode="compatible")
     assert "<INTU.FIELD>extra</INTU.FIELD>" in text
-    assert loads(text, strict=False).accounts == report.accounts
+    assert loads(text, mode="compatible").accounts == report.accounts
     with pytest.raises(ParseError):
-        loads(source.replace("version=230", "version=230 VERSION=203"), strict=False)
+        loads(
+            source.replace("version=230", "version=230 VERSION=203"), mode="compatible"
+        )
 
 
 def test_secure_signon_and_discarded_records() -> None:
@@ -98,10 +101,8 @@ def test_secure_signon_and_discarded_records() -> None:
     )
     result = dumps(loads(source))
     assert "private" not in result
-    recovered = loads(
-        XML.replace(ENTRY, ENTRY.replace("-1,25", "bad")), strict=False, fail_fast=False
-    )
-    result = dumps(recovered)
+    recovered = loads(XML.replace(ENTRY, ENTRY.replace("-1,25", "bad")), mode="recover")
+    result = dumps(recovered, allow_data_loss=True)
     assert "<STMTTRN>" not in result
     assert "bad" not in result
 
@@ -127,7 +128,7 @@ def test_legacy_alternate_fields() -> None:
     ).replace("</STMTTRN>", "<MEMO2>original</MEMO2></STMTTRN>")
     report = loads(source)
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     statement.transactions[0].memo = "updated"
     result = dumps(report)
     assert "<ACCTTYPE2>CMA" in result and "<MEMO2>updated" in result
@@ -145,19 +146,19 @@ def test_banking_qfx_metadata_and_timestamp() -> None:
     source = (FIXTURES / "synthetic/bank.qfx").read_bytes()
     with pytest.raises(ParseError):
         loads(source)
-    report = loads(source, strict=False)
+    report = loads(source, mode="compatible")
     assert report.signon and report.signon.intuit_id == "00010"
     assert report.signon.intuit_user_id == "placeholder"
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     entry = statement.transactions[0]
     assert entry.payee == "Café & Tea"
     entry.memo = "reviewed"
-    text = dumps(report, strict=False)
+    text = dumps(report, mode="compatible")
     assert "20260402123456.123[-5:EST]" in text
     assert entry.posted_date
     entry.posted_date = entry.posted_date.replace(day=3)
-    assert "[-5:EST]" not in dumps(report, strict=False)
+    assert "<DTPOSTED>20260403123456.123[-5]" in dumps(report, mode="compatible")
 
 
 def test_loan_remaining_payments_are_digits() -> None:
@@ -189,18 +190,18 @@ def test_loan_remaining_payments_are_digits() -> None:
     ],
 )
 def test_unsupported_vendor_markup_cannot_be_exported(markup: str) -> None:
-    report = loads(XML.replace("</STMTRS>", markup + "</STMTRS>"), strict=False)
+    report = loads(XML.replace("</STMTRS>", markup + "</STMTRS>"), mode="compatible")
     with pytest.raises(ValueError):
-        dumps(report, strict=False)
+        dumps(report, mode="compatible")
 
 
 def test_wrapping_legacy_records_checks_output_depth() -> None:
-    from ofxkit.parser.reader import MAX_DEPTH
+    from ofxkit._codec.reader import MAX_DEPTH
 
     extra = "<EXTRA>" * (MAX_DEPTH - 2) + "value" + "</EXTRA>" * (MAX_DEPTH - 2)
-    report = loads("<OFX><STMTRS>" + extra + "</STMTRS></OFX>", strict=False)
+    report = loads("<OFX><STMTRS>" + extra + "</STMTRS></OFX>", mode="compatible")
     with pytest.raises(ValueError, match="depth"):
-        dumps(report, strict=False)
+        dumps(report, mode="compatible")
 
 
 def test_preserve_repeated_image_details_and_pending_entries() -> None:
@@ -218,7 +219,7 @@ def test_preserve_repeated_image_details_and_pending_entries() -> None:
     )
     report = loads(source)
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     statement.transactions[0].memo = "updated"
     statement.pending_transactions[0].memo = "edited"
     data = dumps(report)
@@ -248,7 +249,7 @@ def test_listing_edits_and_removal() -> None:
         dumps(report)
     report.accounts.pop()
     assert loads(dumps(report)) == report
-    with pytest.raises(TypeError, match="listing"):
+    with pytest.raises(ofxkit.SerializationError, match="listing"):
         dumps(Report(accounts=report.accounts))
     report.accounts.clear()
     assert "<ACCTINFO>" not in dumps(report)
@@ -257,5 +258,5 @@ def test_listing_edits_and_removal() -> None:
 def test_custom_date_is_converted_before_export() -> None:
     from .support import bank
 
-    report = loads(bank(date="040126[-5]"), strict=False, custom_date_format="%d%m%y")
-    assert "<DTPOSTED>20260104050000.000" in dumps(report, strict=False)
+    report = loads(bank(date="040126[-5]"), mode="compatible", date_format="%d%m%y")
+    assert "<DTPOSTED>20260104000000.000[-5]" in dumps(report, mode="compatible")

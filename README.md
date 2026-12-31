@@ -13,7 +13,7 @@ Files can contain multiple accounts, posted transactions, corrections,
 balances, trades, positions and securities. OFX 2.2 and 2.3 also support
 pending bank and card transactions.
 
-Strict OFX validation is the default. Use `profile="compatibility"` for
+Strict OFX validation is the default. Use `mode="compatible"` for
 [imperfect downloads](docs/reading.md#recovering-incomplete-statements).
 
 ## Examples
@@ -26,10 +26,8 @@ Run `uv sync --locked` in the repository, then try these examples with `uv run p
 import ofxkit
 
 report = ofxkit.load("tests/fixtures/bank_medium.ofx")
-for account in report.accounts:
-    if isinstance(account.statement, ofxkit.Statement):
-        for entry in account.statement.transactions:
-            print(entry.posted_date, entry.amount, entry.payee)
+for account, entry in report.iter_transactions():
+    print(entry.posted_date, entry.amount, entry.payee)
 ```
 
 ### Read and write QFX
@@ -39,8 +37,8 @@ QFX export requires the institution's `INTU.BID`.
 ```python
 import ofxkit
 
-report = ofxkit.load("tests/fixtures/synthetic/bank.qfx", profile="qfx")
-ofxkit.dump(report, "copy.qfx", profile="qfx")
+report = ofxkit.load("tests/fixtures/synthetic/bank.qfx", format="qfx")
+ofxkit.dump(report, "copy.qfx")
 ```
 
 [Documentation](docs/) · [MIT license](LICENSE)

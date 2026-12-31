@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal, TextIO, overload
 from xml.etree import ElementTree as ET
 
-from ofxkit.parser.reader import OfxPreprocessedFile
+from ofxkit._codec.reader import OfxPreprocessedFile
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MAX_BYTES = 64 * 1024

@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from ofx_references import unpack, verify
 
-from ofxkit.parser.standard import _NAME, _select, _tables
+from ofxkit._validation.rules import _NAME, _select, _tables
 
 _WRAPPERS = {
     "OFX",

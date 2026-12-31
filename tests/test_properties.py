@@ -5,8 +5,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from ofxkit import ParseError, Statement, loads
-from ofxkit.parser.values import parse_date
+from ofxkit import BankStatement, ParseError, loads
+from ofxkit._codec.dates import parse_date
 
 from .support import bank
 
@@ -26,7 +26,10 @@ def test_timestamps(date: datetime, half_hours: int, precision: int) -> None:
         expected = expected.replace(second=0)
     if precision == 8:
         expected = expected.replace(hour=0, minute=0)
-    assert parse_date(f"{source}[{half_hours / 2}:TEST]") == expected - offset
+    parsed = parse_date(f"{source}[{half_hours / 2}:TEST]")
+    assert isinstance(parsed, datetime)
+    assert parsed.replace(tzinfo=None) == expected
+    assert parsed.utcoffset() == offset
 
 
 @given(
@@ -38,8 +41,8 @@ def test_money_preserves_exact_decimal(
 ) -> None:
     group, point = separators
     text = f"{amount:+,.8f}".translate(str.maketrans({",": group, ".": point}))
-    statement = loads(bank(amount=text), strict=False).accounts[0].statement
-    assert isinstance(statement, Statement)
+    statement = loads(bank(amount=text), mode="compatible").accounts[0].statement
+    assert isinstance(statement, BankStatement)
     (entry,) = statement.transactions
     assert entry.amount is not None
     assert entry.amount.as_tuple() == amount.as_tuple()
@@ -65,16 +68,17 @@ def test_invalid_grouping_discards_only_bad_record(
         + "</BANKTRANLIST></STMTRS></OFX>"
     )
     with pytest.raises(ParseError, match="Amount"):
-        loads(data, strict=False)
-    statement = loads(data, strict=False, fail_fast=False).accounts[0].statement
-    assert isinstance(statement, Statement)
-    assert [(t.id, t.amount) for t in statement.transactions] == [
+        loads(data, mode="compatible")
+    report = loads(data, mode="recover")
+    statement = report.accounts[0].statement
+    assert isinstance(statement, BankStatement)
+    assert [(t.fitid, t.amount) for t in statement.transactions] == [
         ("a", Decimal(10)),
         ("c", Decimal(-3)),
     ]
-    (bad,) = statement.discarded_entries
-    assert bad.tag == "stmttrn" and bad.index == 1
-    assert "Amount" in bad.error
+    (bad,) = [d for d in report.diagnostics if d.action == "discarded"]
+    assert bad.tag == "stmttrn" and bad.entry_index == 1
+    assert "Amount" in bad.message
 
 
 @given(
@@ -96,11 +100,15 @@ def test_qfx_roundtrip(
     data = data.replace(
         "<STMTTRN>", f"<STMTTRN><INTU.NOTE>{escape(value)}</INTU.NOTE>", 1
     )
-    report = loads(data, profile="qfx")
+    report = loads(data, format="qfx")
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     statement.transactions[0].amount = amount
-    parsed = loads(dumps(report, profile="qfx"), profile="qfx")
+    wire = dumps(report, format="qfx")
+    terminator = "\r\n" if legacy else "</TRNAMT>"
+    assert f"<TRNAMT>{amount:f}{terminator}" in wire
+    parsed = loads(wire, format="qfx")
+    assert next(parsed.iter_transactions())[1].amount.as_tuple() == amount.as_tuple()
     assert parsed.qfx.institution_id == identifier
     assert parsed.qfx.extensions[0].value == value
     assert parsed == report

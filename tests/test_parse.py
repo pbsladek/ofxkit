@@ -1,23 +1,26 @@
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 from unittest import TestCase
 from xml.etree.ElementTree import Element
 
 from ofxkit import (
-    Account,
-    AccountType,
+    AccountKind,
+    BankAccount,
+    BankStatement,
+    BankTransaction,
+    CreditCardAccount,
     InvestmentStatement,
     InvestmentTransaction,
     ParseError,
-    Statement,
-    Transaction,
     load,
     loads,
 )
-from ofxkit.parser.bank import parse_statement, parse_transaction
-from ofxkit.parser.reader import OfxFile, OfxPreprocessedFile, parse_tree
-from ofxkit.parser.values import Options, parse_date
+from ofxkit._codec.dates import parse_date
+from ofxkit._codec.reader import OfxFile, OfxPreprocessedFile, parse_tree
+from ofxkit._context import ParseContext, ReadOptions
+from ofxkit._parser.banking import parse_statement, parse_transaction
+from ofxkit.enums import ParseMode
 
 from .support import open_file
 
@@ -78,7 +81,7 @@ class TestOfxFile(TestCase):
 
     def testTextStartsWithTag(self) -> None:
         with open_file("anzcc.ofx", mode="r") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         self.assertEqual(ofx.accounts[0].account_id, "1234123412341234")
 
     def testUTF8(self) -> None:
@@ -183,28 +186,36 @@ class TestParse(TestCase):
         fh = BytesIO(b"")
         self.assertRaises(ParseError, load, fh)
 
-    def testThatParseWorksWithoutErrors(self) -> None:
-        with open_file("bank_medium.ofx") as f:
-            load(f)
+    def test_load_restores_the_callers_stream(self) -> None:
+        with open_file("bank_medium.ofx") as stream:
+            stream.seek(5)
+            report = load(stream)
+            self.assertFalse(stream.closed)
+            self.assertEqual(stream.tell(), 5)
+            self.assertEqual(report.diagnostics, ())
+            self.assertEqual(report.headers["VERSION"], "102")
 
     def testThatParseFailsIfNothingToParse(self) -> None:
         self.assertRaises(TypeError, load, None)
 
     def test_missing_path(self) -> None:
-        # A file handle should be passed in, not the path.
         self.assertRaises(FileNotFoundError, load, "/foo/bar")
 
     def testThatParseReturnsAResultWithABankAccount(self) -> None:
         with open_file("bank_medium.ofx") as f:
             ofx = load(f)
-        self.assertTrue(ofx.accounts[0] is not None)
+        (account,) = ofx.accounts
+        self.assertIsInstance(account, BankAccount)
+        self.assertEqual(ofx.bank_accounts, [account])
+        self.assertEqual([owner for owner, _ in ofx.iter_transactions()], [account] * 3)
 
     def testEverything(self) -> None:
         with open_file("bank_medium.ofx") as f:
             ofx = load(f)
         statement = ofx.accounts[0].statement
-        assert isinstance(statement, Statement)
+        assert isinstance(statement, BankStatement)
         self.assertEqual("12300 000012345678", ofx.accounts[0].account_id)
+        assert isinstance(ofx.accounts[0], BankAccount)
         self.assertEqual("160000100", ofx.accounts[0].routing_number)
         self.assertEqual("00", ofx.accounts[0].branch_id)
         self.assertEqual("CHECKING", ofx.accounts[0].account_type)
@@ -215,14 +226,14 @@ class TestParse(TestCase):
             datetime(2009, 5, 23, 12, 20, 17),
             statement.available_balance_date,
         )
-        self.assertEqual(datetime(2009, 4, 1), statement.start_date)
+        self.assertEqual(date(2009, 4, 1), statement.start_date)
         self.assertEqual(datetime(2009, 5, 23, 12, 20, 17), statement.end_date)
 
         self.assertEqual(3, len(statement.transactions))
 
         transaction = statement.transactions[0]
         self.assertEqual("MCDONALD'S #112", transaction.payee)
-        self.assertEqual("pos", transaction.transaction_type)
+        self.assertEqual("pos", transaction.type)
         self.assertEqual(Decimal("-6.60"), transaction.amount)
 
     def testMultipleAccounts(self) -> None:
@@ -231,6 +242,8 @@ class TestParse(TestCase):
         self.assertEqual(2, len(ofx.accounts))
         self.assertEqual("9100", ofx.accounts[0].account_id)
         self.assertEqual("9200", ofx.accounts[1].account_id)
+        assert isinstance(ofx.accounts[1], BankAccount)
+        assert isinstance(ofx.accounts[0], BankAccount)
         self.assertEqual("123", ofx.accounts[0].routing_number)
         self.assertEqual("123", ofx.accounts[1].routing_number)
         self.assertEqual("CHECKING", ofx.accounts[0].account_type)
@@ -257,7 +270,7 @@ class TestStringToDate(TestCase):
 
     def test_parses_correct_time(self) -> None:
         """Test whether it can parse correct time for some valid time fields"""
-        self.assertEqual(parse_date("19881201"), datetime(1988, 12, 1, 0, 0))
+        self.assertEqual(parse_date("19881201"), date(1988, 12, 1))
         self.assertEqual(parse_date("19881201230100"), datetime(1988, 12, 1, 23, 1))
         self.assertEqual(parse_date("20120229230100"), datetime(2012, 2, 29, 23, 1))
 
@@ -265,31 +278,31 @@ class TestStringToDate(TestCase):
         """Test that we handle GMT offset"""
         self.assertEqual(
             parse_date("20001201120000 [0:GMT]"),
-            datetime(2000, 12, 1, 12, 0),
+            datetime(2000, 12, 1, 12, 0, tzinfo=UTC),
         )
         self.assertEqual(
             parse_date("19991201120000 [1:ITT]"),
-            datetime(1999, 12, 1, 11, 0),
+            datetime(1999, 12, 1, 11, 0, tzinfo=UTC),
         )
         self.assertEqual(
             parse_date("19881201230100 [-5:EST]"),
-            datetime(1988, 12, 2, 4, 1),
+            datetime(1988, 12, 2, 4, 1, tzinfo=UTC),
         )
         self.assertEqual(
             parse_date("20120229230100 [-6:CAT]"),
-            datetime(2012, 3, 1, 5, 1),
+            datetime(2012, 3, 1, 5, 1, tzinfo=UTC),
         )
         self.assertEqual(
             parse_date("20120412120000 [-5.5:XXX]"),
-            datetime(2012, 4, 12, 17, 30),
+            datetime(2012, 4, 12, 17, 30, tzinfo=UTC),
         )
         self.assertEqual(
             parse_date("20120412120000 [-5:XXX]"),
-            datetime(2012, 4, 12, 17),
+            datetime(2012, 4, 12, 17, tzinfo=UTC),
         )
         self.assertEqual(
             parse_date("20120922230000 [+9:JST]"),
-            datetime(2012, 9, 22, 14, 0),
+            datetime(2012, 9, 22, 14, 0, tzinfo=UTC),
         )
 
 
@@ -302,19 +315,20 @@ class TestParseStmtrs(TestCase):
     """
 
     def testThatParseStmtrsReturnsAnAccount(self) -> None:
-        account = loads("<OFX>" + self.input + "</OFX>", strict=False).accounts[0]
+        account = loads("<OFX>" + self.input + "</OFX>", mode="compatible").accounts[0]
         self.assertEqual("12300 000012345678", account.account_id)
+        assert isinstance(account, BankAccount)
         self.assertEqual("160000100", account.routing_number)
         self.assertEqual("CHECKING", account.account_type)
 
     def testThatReturnedAccountAlsoHasAStatement(self) -> None:
-        account = loads("<OFX>" + self.input + "</OFX>", strict=False).accounts[0]
-        self.assertIsInstance(account.statement, Statement)
+        account = loads("<OFX>" + self.input + "</OFX>", mode="compatible").accounts[0]
+        self.assertIsInstance(account.statement, BankStatement)
 
 
 class TestAccount(TestCase):
     def testThatANewAccountIsValid(self) -> None:
-        account = Account(kind=AccountType.BANK)
+        account = BankAccount()
         self.assertEqual(None, account.account_id)
         self.assertEqual(None, account.routing_number)
         self.assertEqual(None, account.account_type)
@@ -361,8 +375,11 @@ class TestParseStatement(TestCase):
  </STMTRS>
 </STMTTRNRS>
         """
-        statement = parse_statement(require_tag(input, "stmttrnrs"), Options())
-        self.assertEqual(datetime(2009, 4, 1), statement.start_date)
+        statement = parse_statement(
+            require_tag(input, "stmttrnrs"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
+        self.assertEqual(date(2009, 4, 1), statement.start_date)
         self.assertEqual(datetime(2009, 5, 23, 12, 20, 17), statement.end_date)
         self.assertEqual(1, len(statement.transactions))
         self.assertEqual(Decimal("382.34"), statement.balance)
@@ -411,7 +428,10 @@ class TestParseStatement(TestCase):
  </STMTRS>
 </STMTTRNRS>
         """
-        statement = parse_statement(require_tag(input, "stmttrnrs"), Options())
+        statement = parse_statement(
+            require_tag(input, "stmttrnrs"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
         self.assertEqual(None, statement.start_date)
         self.assertEqual(None, statement.end_date)
         self.assertEqual(1, len(statement.transactions))
@@ -425,7 +445,7 @@ class TestParseStatement(TestCase):
 
 class TestStatement(TestCase):
     def testThatANewStatementIsValid(self) -> None:
-        statement = Statement()
+        statement = BankStatement()
         self.assertIsNone(statement.start_date)
         self.assertIsNone(statement.end_date)
         self.assertEqual(0, len(statement.transactions))
@@ -444,15 +464,18 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
-        self.assertEqual("pos", transaction.transaction_type)
+        transaction = parse_transaction(
+            require_tag(input, "stmttrn"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
+        self.assertEqual("pos", transaction.type)
         self.assertEqual(
-            datetime(2009, 4, 1, 12, 20, 17) - timedelta(hours=-5),
+            datetime(2009, 4, 1, 12, 20, 17, tzinfo=timezone(timedelta(hours=-5))),
             transaction.posted_date,
         )
-        self.assertEqual(datetime(2009, 1, 31, 0, 0), transaction.user_date)
+        self.assertEqual(date(2009, 1, 31), transaction.user_date)
         self.assertEqual(Decimal("-6.60"), transaction.amount)
-        self.assertEqual("0000123456782009040100001", transaction.id)
+        self.assertEqual("0000123456782009040100001", transaction.fitid)
         self.assertEqual("MCDONALD'S #112", transaction.payee)
         self.assertEqual("POS MERCHANDISE;MCDONALD'S #112", transaction.memo)
 
@@ -467,7 +490,10 @@ class TestParseTransaction(TestCase):
  <MEMO>DEPOSITO ONLINE
 </STMTTRN>
 """
-        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
+        transaction = parse_transaction(
+            require_tag(input, "stmttrn"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
         self.assertEqual("700", transaction.check_number)
 
     def testThatParseTransactionWithCommaAsDecimalPoint(self) -> None:
@@ -481,7 +507,10 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
+        transaction = parse_transaction(
+            require_tag(input, "stmttrn"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
         self.assertEqual(Decimal("-1006.60"), transaction.amount)
 
     def testThatParseTransactionWithCommaAsDecimalPointAndDotAsSeparator(self) -> None:
@@ -495,7 +524,10 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
+        transaction = parse_transaction(
+            require_tag(input, "stmttrn"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
         self.assertEqual(Decimal("-1006.60"), transaction.amount)
 
     def testThatParseTransactionWithDotAsDecimalPointAndCommaAsSeparator(self) -> None:
@@ -510,7 +542,10 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
+        transaction = parse_transaction(
+            require_tag(input, "stmttrn"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
         self.assertEqual(Decimal("-1006.60"), transaction.amount)
 
     def testThatParseTransactionWithLeadingPlusSign(self) -> None:
@@ -525,7 +560,10 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
+        transaction = parse_transaction(
+            require_tag(input, "stmttrn"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
         self.assertEqual(Decimal("1006.60"), transaction.amount)
 
     def testThatParseTransactionWithSpaces(self) -> None:
@@ -540,7 +578,10 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
+        transaction = parse_transaction(
+            require_tag(input, "stmttrn"),
+            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+        )
         self.assertEqual(Decimal("1006.60"), transaction.amount)
 
     def test_null_transaction_is_not_zero(self) -> None:
@@ -558,14 +599,17 @@ class TestParseTransaction(TestCase):
             input = input_template.format(amount=amount)
 
             with self.assertRaises(ParseError):
-                parse_transaction(require_tag(input, "stmttrn"), Options())
+                parse_transaction(
+                    require_tag(input, "stmttrn"),
+                    ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
+                )
 
 
 class TestTransaction(TestCase):
     def test_required_transaction_fields(self) -> None:
-        self.assertRaises(TypeError, Transaction)
-        t = Transaction(
-            id="01", transaction_type="debit", posted_date=None, amount=Decimal(0)
+        self.assertRaises(TypeError, BankTransaction)
+        t = BankTransaction(
+            fitid="01", type="debit", posted_date=None, amount=Decimal(0)
         )
         self.assertIsNone(t.payee)
         self.assertIsNone(t.memo)
@@ -594,44 +638,44 @@ class TestInvestmentAccount(TestCase):
 """
 
     def testThatParseCanCreateAnInvestmentAccount(self) -> None:
-        report = load(BytesIO(self.sample.encode()), strict=False)
+        report = load(BytesIO(self.sample.encode()), mode="compatible")
         self.assertIsInstance(report.accounts[0].statement, InvestmentStatement)
 
 
 class TestVanguardInvestmentStatement(TestCase):
     def testForUnclosedTags(self) -> None:
         with open_file("vanguard.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertTrue(ofx.first_account is ofx.accounts[0])
         self.assertEqual(len(statement.transactions), 1)
         trade = statement.transactions[0]
         assert isinstance(trade, InvestmentTransaction)
-        self.assertEqual(trade.id, "01234567890.0123.07152011.0")
-        self.assertEqual(trade.trade_date, datetime(2011, 7, 15, 21))
-        self.assertEqual(trade.settlement_date, datetime(2011, 7, 15, 21))
+        self.assertEqual(trade.fitid, "01234567890.0123.07152011.0")
+        self.assertEqual(trade.trade_date, datetime(2011, 7, 15, 21, tzinfo=UTC))
+        self.assertEqual(trade.settlement_date, datetime(2011, 7, 15, 21, tzinfo=UTC))
         self.assertEqual(len(statement.positions), 2)
         self.assertEqual(statement.positions[0].units, Decimal("102.0"))
 
     def testSecurityListSuccess(self) -> None:
         with open_file("vanguard.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         self.assertEqual(len(ofx.securities), 2)
 
 
 class TestVanguard401kStatement(TestCase):
     def testReadTransfer(self) -> None:
         with open_file("vanguard401k.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertTrue(ofx.first_account is ofx.accounts[0])
         self.assertEqual(len(statement.transactions), 5)
         transfer = statement.transactions[-1]
         assert isinstance(transfer, InvestmentTransaction)
-        self.assertEqual(transfer.id, "1234567890123456795AAA")
-        self.assertEqual("transfer", transfer.transaction_type)
+        self.assertEqual(transfer.fitid, "1234567890123456795AAA")
+        self.assertEqual("transfer", transfer.type)
         self.assertEqual(transfer.source_401k, "MATCH")
 
 
@@ -641,21 +685,21 @@ class TestTiaaCrefStatement(TestCase):
             ofx = load(f)
         self.assertTrue(ofx.first_account is ofx.accounts[0])
         self.assertEqual(ofx.accounts[0].account_id, "111A1111 22B222 33C333")
-        self.assertTrue(isinstance(ofx.accounts[0].kind, AccountType))
-        self.assertEqual(ofx.accounts[0].kind, AccountType.INVESTMENT)
+        self.assertTrue(isinstance(ofx.accounts[0].kind, AccountKind))
+        self.assertEqual(ofx.accounts[0].kind, AccountKind.INVESTMENT)
 
     def testReadTransfer(self) -> None:
         with open_file("tiaacref.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertTrue(ofx.first_account is ofx.accounts[0])
         self.assertEqual(len(statement.transactions), 1)
         self.assertEqual(
-            statement.transactions[-1].id,
+            statement.transactions[-1].fitid,
             "TIAA#20170307160000.000[-4:EDT]160000.000[-4:EDT]",
         )
-        self.assertEqual("transfer", statement.transactions[-1].transaction_type)
+        self.assertEqual("transfer", statement.transactions[-1].type)
 
     def testReadPositions(self) -> None:
         with open_file("tiaacref.ofx") as f:
@@ -715,7 +759,7 @@ class TestTiaaCrefStatement(TestCase):
 class TestFidelityInvestmentStatement(TestCase):
     def testForUnclosedTags(self) -> None:
         with open_file("fidelity.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertEqual(len(statement.positions), 6)
@@ -724,7 +768,7 @@ class TestFidelityInvestmentStatement(TestCase):
 
     def testSecurityListSuccess(self) -> None:
         with open_file("fidelity.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         self.assertEqual(len(ofx.securities), 7)
 
     def testBalanceList(self) -> None:
@@ -748,31 +792,33 @@ class TestFidelityInvestmentStatement(TestCase):
 class TestFidelitySavingsStatement(TestCase):
     def testSTMTTRNInInvestmentBank(self) -> None:
         with open_file("fidelity-savings.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
 
         self.assertEqual(len(statement.transactions), 4)
 
         tx = statement.transactions[0]
-        assert isinstance(tx, Transaction)
-        self.assertEqual("check", tx.transaction_type)
+        assert isinstance(tx, BankTransaction)
+        self.assertEqual("check", tx.type)
         self.assertEqual(
-            datetime(2012, 7, 20, 0, 0, 0) - timedelta(hours=-4), tx.posted_date
+            datetime(2012, 7, 20, 0, 0, 0, tzinfo=timezone(timedelta(hours=-4))),
+            tx.posted_date,
         )
         self.assertEqual(Decimal("-1500.00"), tx.amount)
-        self.assertEqual("X0000000000000000000001", tx.id)
+        self.assertEqual("X0000000000000000000001", tx.fitid)
         self.assertEqual("Check Paid #0000001001", tx.payee)
         self.assertEqual("Check Paid #0000001001", tx.memo)
 
         tx = statement.transactions[1]
-        assert isinstance(tx, Transaction)
-        self.assertEqual("dep", tx.transaction_type)
+        assert isinstance(tx, BankTransaction)
+        self.assertEqual("dep", tx.type)
         self.assertEqual(
-            datetime(2012, 7, 27, 0, 0, 0) - timedelta(hours=-4), tx.posted_date
+            datetime(2012, 7, 27, 0, 0, 0, tzinfo=timezone(timedelta(hours=-4))),
+            tx.posted_date,
         )
         self.assertEqual(Decimal("115.8331"), tx.amount)
-        self.assertEqual("X0000000000000000000002", tx.id)
+        self.assertEqual("X0000000000000000000002", tx.fitid)
         self.assertEqual("TRANSFERRED FROM     VS X10-08144", tx.payee)
         self.assertEqual("TRANSFERRED FROM     VS X10-08144-1", tx.memo)
 
@@ -816,8 +862,8 @@ class Test401InvestmentStatement(TestCase):
             statement.transactions, expected_txns, strict=True
         ):
             assert isinstance(txn, InvestmentTransaction)
-            self.assertEqual(txn.id, expected_txn["id"])
-            self.assertEqual(txn.transaction_type, expected_txn["type"])
+            self.assertEqual(txn.fitid, expected_txn["id"])
+            self.assertEqual(txn.type, expected_txn["type"])
             self.assertEqual(txn.units, expected_txn["units"])
             self.assertEqual(txn.unit_price, expected_txn["unit_price"])
             self.assertEqual(txn.total, expected_txn["total"])
@@ -869,14 +915,15 @@ class TestEmptyTagsOFXv102(TestCase):
 
     def testEmptyAccountTags(self) -> None:
         with open_file("ofx-v102-empty-tags.ofx") as f:
-            ofx = load(f, strict=False, fail_fast=False)
+            ofx = load(f, mode="recover")
 
             account = ofx.accounts[0]
 
             # Verify empty tags have empty values
+            assert isinstance(account, BankAccount)
             self.assertEqual(account.branch_id, None)
             self.assertEqual(account.account_type, None)
-            assert isinstance(account.statement, Statement)
+            assert isinstance(account.statement, BankStatement)
             self.assertIsNone(account.statement.currency)
 
             # Verify non-empty tags are processed
@@ -886,24 +933,24 @@ class TestEmptyTagsOFXv102(TestCase):
 
     def testMissingTransactionHeader(self) -> None:
         with open_file("ofx-v102-empty-tags.ofx") as f:
-            ofx = load(f, strict=False, fail_fast=False)
+            ofx = load(f, mode="recover")
 
-        assert isinstance(ofx.accounts[0].statement, Statement)
+        assert isinstance(ofx.accounts[0].statement, BankStatement)
         self.assertTrue(
-            ofx.accounts[0]
-            .statement.warnings[0]
-            .startswith("Empty currency definition")
+            next(
+                d.message for d in ofx.diagnostics if d.code == "INVALID_FIELD"
+            ).startswith("Empty currency definition")
         )
 
 
 class TestSuncorpBankStatement(TestCase):
     def testCDATATransactions(self) -> None:
         with open_file("suncorp.ofx") as f:
-            ofx = load(f, strict=False)
+            ofx = load(f, mode="compatible")
         accounts = ofx.accounts
         self.assertEqual(len(accounts), 1)
         account = accounts[0]
-        assert isinstance(account.statement, Statement)
+        assert isinstance(account.statement, BankStatement)
         transactions = account.statement.transactions
         self.assertEqual(len(transactions), 1)
         transaction = transactions[0]
@@ -974,6 +1021,7 @@ class TestAccountInfoAggregation(TestCase):
 
         # first account
         account = ofx.accounts[0]
+        assert isinstance(account, BankAccount)
         self.assertEqual(account.account_type, "SAVINGS")
         self.assertEqual(account.description, "USAA SAVINGS")
         self.assertEqual(account.account_id, "0000000001")
@@ -981,6 +1029,7 @@ class TestAccountInfoAggregation(TestCase):
 
         # second
         account = ofx.accounts[1]
+        assert isinstance(account, BankAccount)
         self.assertEqual(account.account_type, "CHECKING")
         self.assertEqual(account.description, "FOUR STAR CHECKING")
         self.assertEqual(account.account_id, "0000000002")
@@ -988,6 +1037,7 @@ class TestAccountInfoAggregation(TestCase):
 
         # third
         account = ofx.accounts[2]
+        assert isinstance(account, BankAccount)
         self.assertEqual(account.account_type, "CREDITLINE")
         self.assertEqual(account.description, "LINE OF CREDIT")
         self.assertEqual(account.account_id, "00000000000003")
@@ -995,15 +1045,14 @@ class TestAccountInfoAggregation(TestCase):
 
         # fourth
         account = ofx.accounts[3]
-        self.assertEqual(account.account_type, None)
+        assert isinstance(account, CreditCardAccount)
+        assert not hasattr(account, "account_type")
         self.assertEqual(account.description, "MY CREDIT CARD")
         self.assertEqual(account.account_id, "4111111111111111")
 
 
 class TestGracefulFailures(TestCase):
-    """Test that when fail_fast is False, failures are returned to the
-    caller as warnings and discarded entries in the Statement class.
-    """
+    """Check recovered entries and diagnostics."""
 
     def testDateFieldMissing(self) -> None:
         """The test file contains three transactions in a single
@@ -1015,53 +1064,53 @@ class TestGracefulFailures(TestCase):
         3) Invalid date
         """
         with open_file("fail_nice/date_missing.ofx") as f:
-            ofx = load(f, strict=False, fail_fast=False)
+            ofx = load(f, mode="recover")
         statement = ofx.accounts[0].statement
-        assert isinstance(statement, Statement)
+        assert isinstance(statement, BankStatement)
         self.assertEqual(len(statement.transactions), 0)
-        self.assertEqual(len(statement.discarded_entries), 3)
-        self.assertEqual(len(statement.warnings), 0)
+        self.assertEqual(ofx.discarded_count, 3)
+        self.assertEqual(sum(d.code == "INVALID_FIELD" for d in ofx.diagnostics), 0)
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/date_missing.ofx") as f:
-            self.assertRaises(ParseError, load, f, strict=False)
+            self.assertRaises(ParseError, load, f, mode="compatible")
 
     def testDecimalConversionError(self) -> None:
         """The test file contains a transaction that has a poorly formatted
         decimal number ($20). Test that we catch this.
         """
         with open_file("fail_nice/decimal_error.ofx") as f:
-            ofx = load(f, strict=False, fail_fast=False)
+            ofx = load(f, mode="recover")
         statement = ofx.accounts[0].statement
-        assert isinstance(statement, Statement)
+        assert isinstance(statement, BankStatement)
         self.assertEqual(len(statement.transactions), 0)
-        self.assertEqual(len(statement.discarded_entries), 1)
+        self.assertEqual(ofx.discarded_count, 1)
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/decimal_error.ofx") as f:
-            self.assertRaises(ParseError, load, f, strict=False)
+            self.assertRaises(ParseError, load, f, mode="compatible")
 
     def testEmptyBalance(self) -> None:
         """The test file contains empty or blank strings in the balance
         fields. Fail nicely on those.
         """
         with open_file("fail_nice/empty_balance.ofx") as f:
-            ofx = load(f, strict=False, fail_fast=False)
+            ofx = load(f, mode="recover")
         statement = ofx.accounts[0].statement
-        assert isinstance(statement, Statement)
+        assert isinstance(statement, BankStatement)
         self.assertEqual(len(statement.transactions), 1)
-        self.assertEqual(len(statement.discarded_entries), 0)
+        self.assertEqual(ofx.discarded_count, 0)
         self.assertIsNone(statement.balance)
         self.assertIsNone(statement.available_balance)
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/empty_balance.ofx") as f:
-            self.assertRaises(ParseError, load, f, strict=False)
+            self.assertRaises(ParseError, load, f, mode="compatible")
 
     def testErrorInTransactionList(self) -> None:
         """There is an error in the transaction list."""
         with open_file("error_message.ofx") as f:
-            ofx = load(f, fail_fast=False)
+            ofx = load(f)
         (response,) = ofx.unmatched_responses
         assert response.status is not None
         self.assertEqual(response.status.code, 2000)
@@ -1072,7 +1121,7 @@ class TestGracefulFailures(TestCase):
 class TestParseSonrs(TestCase):
     def testSuccess(self) -> None:
         with open_file("signon_success.ofx") as f:
-            ofx = load(f, fail_fast=True)
+            ofx = load(f)
         assert ofx.signon is not None
         self.assertTrue(ofx.signon.status.success)
         self.assertEqual(ofx.signon.status.code, 0)
@@ -1080,7 +1129,7 @@ class TestParseSonrs(TestCase):
         self.assertEqual(ofx.signon.status.message, "Login successful")
 
         with open_file("signon_success_no_message.ofx") as f:
-            ofx = load(f, fail_fast=True)
+            ofx = load(f)
         assert ofx.signon is not None
         self.assertTrue(ofx.signon.status.success)
         self.assertEqual(ofx.signon.status.code, 0)
@@ -1089,7 +1138,7 @@ class TestParseSonrs(TestCase):
 
     def testFailure(self) -> None:
         with open_file("signon_fail.ofx") as f:
-            ofx = load(f, fail_fast=True)
+            ofx = load(f)
         assert ofx.signon is not None
         self.assertFalse(ofx.signon.status.success)
         self.assertEqual(ofx.signon.status.code, 15500)

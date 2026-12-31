@@ -10,7 +10,7 @@ def check_contents(names: list[str]) -> None:
         raise SystemExit("Statement fixture found in distribution")
     for required in (
         "ofxkit/py.typed",
-        "ofxkit/parser/statement_rules.json",
+        "ofxkit/_validation/statement_rules.json",
         "LICENSE",
     ):
         if not any(name.endswith(required) for name in names):
