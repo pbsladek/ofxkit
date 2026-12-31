@@ -2,8 +2,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest import TestCase
-
-from bs4 import Tag
+from xml.etree.ElementTree import Element
 
 from ofxkit import (
     Account,
@@ -17,15 +16,15 @@ from ofxkit import (
     loads,
 )
 from ofxkit.parser.bank import parse_statement, parse_transaction
-from ofxkit.parser.reader import OfxFile, OfxPreprocessedFile, soup_maker
+from ofxkit.parser.reader import OfxFile, OfxPreprocessedFile, parse_tree
 from ofxkit.parser.values import Options, parse_date
 
 from .support import open_file
 
 
-def require_tag(parent: Tag, name: str) -> Tag:
-    tag = parent.find(name)
-    assert tag is not None
+def require_tag(data: str, name: str) -> Element:
+    tag = parse_tree(OfxPreprocessedFile(data))
+    assert tag.tag == name
     return tag
 
 
@@ -65,21 +64,21 @@ class TestOfxFile(TestCase):
         ):
             ofx_file = self.OfxFileCls(fh)
             headers = ofx_file.headers
-            data = ofx_file.fh.read()
+            data = ofx_file.text
 
             self.assertTrue(type(data) is str)
             self.assertHeadersTypes(headers)
 
             ofx_file = self.OfxFileCls(fh_str)
             headers = ofx_file.headers
-            data = ofx_file.fh.read()
+            data = ofx_file.text
 
             self.assertTrue(type(data) is str)
             self.assertHeadersTypes(headers)
 
     def testTextStartsWithTag(self) -> None:
         with open_file("anzcc.ofx", mode="r") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         self.assertEqual(ofx.accounts[0].account_id, "1234123412341234")
 
     def testUTF8(self) -> None:
@@ -95,7 +94,7 @@ NEWFILEUID:NONE
 """)
         ofx_file = self.OfxFileCls(fh)
         headers = ofx_file.headers
-        data = ofx_file.fh.read()
+        data = ofx_file.text
 
         self.assertTrue(type(data) is str)
         self.assertHeadersTypes(headers)
@@ -113,7 +112,7 @@ NEWFILEUID:NONE
 """)
         ofx_file = self.OfxFileCls(fh)
         headers = ofx_file.headers
-        result = ofx_file.fh.read()
+        result = ofx_file.text
 
         self.assertTrue(type(result) is str)
         self.assertHeadersTypes(headers)
@@ -134,7 +133,7 @@ NEWFILEUID:NONE
         )
         ofx_file = self.OfxFileCls(fh)
         headers = ofx_file.headers
-        result = ofx_file.fh.read()
+        result = ofx_file.text
 
         self.assertTrue(type(result) is str)
         self.assertHeadersTypes(headers)
@@ -175,7 +174,7 @@ NEWFILEUID:NONE
 <OFX><DTASOF><![CDATA[></tricky]]><LEAVE ALONE></DTASOF><VAL.UE>a</VAL.UE><VAL_UE>b</VAL_UE><TE_ST></TE_ST><TE.ST></TE.ST><INVBAL><BALLIST><BAL><NAME>Net</NAME><DTASOF>2222</DTASOF></BAL><BAL><NAME>Gross</NAME><DTASOF>3333</DTASOF></BAL></BALLIST></INVBAL></OFX>
 """
         ofx_file = OfxPreprocessedFile(fh)
-        data = ofx_file.fh.read()
+        data = ofx_file.text
         self.assertEqual(data, expect)
 
 
@@ -303,13 +302,13 @@ class TestParseStmtrs(TestCase):
     """
 
     def testThatParseStmtrsReturnsAnAccount(self) -> None:
-        account = loads("<OFX>" + self.input + "</OFX>").accounts[0]
+        account = loads("<OFX>" + self.input + "</OFX>", strict=False).accounts[0]
         self.assertEqual("12300 000012345678", account.account_id)
         self.assertEqual("160000100", account.routing_number)
         self.assertEqual("CHECKING", account.account_type)
 
     def testThatReturnedAccountAlsoHasAStatement(self) -> None:
-        account = loads("<OFX>" + self.input + "</OFX>").accounts[0]
+        account = loads("<OFX>" + self.input + "</OFX>", strict=False).accounts[0]
         self.assertIsInstance(account.statement, Statement)
 
 
@@ -362,8 +361,7 @@ class TestParseStatement(TestCase):
  </STMTRS>
 </STMTTRNRS>
         """
-        txn = soup_maker(input)
-        statement = parse_statement(require_tag(txn, "stmttrnrs"), Options())
+        statement = parse_statement(require_tag(input, "stmttrnrs"), Options())
         self.assertEqual(datetime(2009, 4, 1), statement.start_date)
         self.assertEqual(datetime(2009, 5, 23, 12, 20, 17), statement.end_date)
         self.assertEqual(1, len(statement.transactions))
@@ -413,8 +411,7 @@ class TestParseStatement(TestCase):
  </STMTRS>
 </STMTTRNRS>
         """
-        txn = soup_maker(input)
-        statement = parse_statement(require_tag(txn, "stmttrnrs"), Options())
+        statement = parse_statement(require_tag(input, "stmttrnrs"), Options())
         self.assertEqual(None, statement.start_date)
         self.assertEqual(None, statement.end_date)
         self.assertEqual(1, len(statement.transactions))
@@ -447,8 +444,7 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        txn = soup_maker(input)
-        transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
+        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
         self.assertEqual("pos", transaction.transaction_type)
         self.assertEqual(
             datetime(2009, 4, 1, 12, 20, 17) - timedelta(hours=-5),
@@ -471,8 +467,7 @@ class TestParseTransaction(TestCase):
  <MEMO>DEPOSITO ONLINE
 </STMTTRN>
 """
-        txn = soup_maker(input)
-        transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
+        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
         self.assertEqual("700", transaction.check_number)
 
     def testThatParseTransactionWithCommaAsDecimalPoint(self) -> None:
@@ -486,8 +481,7 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        txn = soup_maker(input)
-        transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
+        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
         self.assertEqual(Decimal("-1006.60"), transaction.amount)
 
     def testThatParseTransactionWithCommaAsDecimalPointAndDotAsSeparator(self) -> None:
@@ -501,8 +495,7 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        txn = soup_maker(input)
-        transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
+        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
         self.assertEqual(Decimal("-1006.60"), transaction.amount)
 
     def testThatParseTransactionWithDotAsDecimalPointAndCommaAsSeparator(self) -> None:
@@ -517,8 +510,7 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        txn = soup_maker(input)
-        transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
+        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
         self.assertEqual(Decimal("-1006.60"), transaction.amount)
 
     def testThatParseTransactionWithLeadingPlusSign(self) -> None:
@@ -533,8 +525,7 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        txn = soup_maker(input)
-        transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
+        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
         self.assertEqual(Decimal("1006.60"), transaction.amount)
 
     def testThatParseTransactionWithSpaces(self) -> None:
@@ -549,16 +540,10 @@ class TestParseTransaction(TestCase):
  <MEMO>POS MERCHANDISE;MCDONALD'S #112
 </STMTTRN>
 """
-        txn = soup_maker(input)
-        transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
+        transaction = parse_transaction(require_tag(input, "stmttrn"), Options())
         self.assertEqual(Decimal("1006.60"), transaction.amount)
 
-    def testThatParseTransactionWithNullAmountIgnored(self) -> None:
-        """A null transaction value is converted to 0.
-
-        Some banks use a null transaction to include interest
-        rate changes on statements.
-        """
+    def test_null_transaction_is_not_zero(self) -> None:
         input_template = """
 <STMTTRN>
  <TRNTYPE>DEP
@@ -571,11 +556,9 @@ class TestParseTransaction(TestCase):
 """
         for amount in ("null", "-null"):
             input = input_template.format(amount=amount)
-            txn = soup_maker(input)
 
-            transaction = parse_transaction(require_tag(txn, "stmttrn"), Options())
-
-            self.assertEqual(0, transaction.amount)
+            with self.assertRaises(ParseError):
+                parse_transaction(require_tag(input, "stmttrn"), Options())
 
 
 class TestTransaction(TestCase):
@@ -611,14 +594,14 @@ class TestInvestmentAccount(TestCase):
 """
 
     def testThatParseCanCreateAnInvestmentAccount(self) -> None:
-        report = load(BytesIO(self.sample.encode()))
+        report = load(BytesIO(self.sample.encode()), strict=False)
         self.assertIsInstance(report.accounts[0].statement, InvestmentStatement)
 
 
 class TestVanguardInvestmentStatement(TestCase):
     def testForUnclosedTags(self) -> None:
         with open_file("vanguard.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertTrue(ofx.first_account is ofx.accounts[0])
@@ -633,14 +616,14 @@ class TestVanguardInvestmentStatement(TestCase):
 
     def testSecurityListSuccess(self) -> None:
         with open_file("vanguard.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         self.assertEqual(len(ofx.securities), 2)
 
 
 class TestVanguard401kStatement(TestCase):
     def testReadTransfer(self) -> None:
         with open_file("vanguard401k.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertTrue(ofx.first_account is ofx.accounts[0])
@@ -663,7 +646,7 @@ class TestTiaaCrefStatement(TestCase):
 
     def testReadTransfer(self) -> None:
         with open_file("tiaacref.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertTrue(ofx.first_account is ofx.accounts[0])
@@ -732,7 +715,7 @@ class TestTiaaCrefStatement(TestCase):
 class TestFidelityInvestmentStatement(TestCase):
     def testForUnclosedTags(self) -> None:
         with open_file("fidelity.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
         self.assertEqual(len(statement.positions), 6)
@@ -741,7 +724,7 @@ class TestFidelityInvestmentStatement(TestCase):
 
     def testSecurityListSuccess(self) -> None:
         with open_file("fidelity.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         self.assertEqual(len(ofx.securities), 7)
 
     def testBalanceList(self) -> None:
@@ -765,7 +748,7 @@ class TestFidelityInvestmentStatement(TestCase):
 class TestFidelitySavingsStatement(TestCase):
     def testSTMTTRNInInvestmentBank(self) -> None:
         with open_file("fidelity-savings.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, InvestmentStatement)
 
@@ -886,7 +869,7 @@ class TestEmptyTagsOFXv102(TestCase):
 
     def testEmptyAccountTags(self) -> None:
         with open_file("ofx-v102-empty-tags.ofx") as f:
-            ofx = load(f, fail_fast=False)
+            ofx = load(f, strict=False, fail_fast=False)
 
             account = ofx.accounts[0]
 
@@ -903,7 +886,7 @@ class TestEmptyTagsOFXv102(TestCase):
 
     def testMissingTransactionHeader(self) -> None:
         with open_file("ofx-v102-empty-tags.ofx") as f:
-            ofx = load(f, fail_fast=False)
+            ofx = load(f, strict=False, fail_fast=False)
 
         assert isinstance(ofx.accounts[0].statement, Statement)
         self.assertTrue(
@@ -916,7 +899,7 @@ class TestEmptyTagsOFXv102(TestCase):
 class TestSuncorpBankStatement(TestCase):
     def testCDATATransactions(self) -> None:
         with open_file("suncorp.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         accounts = ofx.accounts
         self.assertEqual(len(accounts), 1)
         account = accounts[0]
@@ -1032,7 +1015,7 @@ class TestGracefulFailures(TestCase):
         3) Invalid date
         """
         with open_file("fail_nice/date_missing.ofx") as f:
-            ofx = load(f, fail_fast=False)
+            ofx = load(f, strict=False, fail_fast=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, Statement)
         self.assertEqual(len(statement.transactions), 0)
@@ -1041,14 +1024,14 @@ class TestGracefulFailures(TestCase):
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/date_missing.ofx") as f:
-            self.assertRaises(ParseError, load, f)
+            self.assertRaises(ParseError, load, f, strict=False)
 
     def testDecimalConversionError(self) -> None:
         """The test file contains a transaction that has a poorly formatted
         decimal number ($20). Test that we catch this.
         """
         with open_file("fail_nice/decimal_error.ofx") as f:
-            ofx = load(f, fail_fast=False)
+            ofx = load(f, strict=False, fail_fast=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, Statement)
         self.assertEqual(len(statement.transactions), 0)
@@ -1056,14 +1039,14 @@ class TestGracefulFailures(TestCase):
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/decimal_error.ofx") as f:
-            self.assertRaises(ParseError, load, f)
+            self.assertRaises(ParseError, load, f, strict=False)
 
     def testEmptyBalance(self) -> None:
         """The test file contains empty or blank strings in the balance
         fields. Fail nicely on those.
         """
         with open_file("fail_nice/empty_balance.ofx") as f:
-            ofx = load(f, fail_fast=False)
+            ofx = load(f, strict=False, fail_fast=False)
         statement = ofx.accounts[0].statement
         assert isinstance(statement, Statement)
         self.assertEqual(len(statement.transactions), 1)
@@ -1073,7 +1056,7 @@ class TestGracefulFailures(TestCase):
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/empty_balance.ofx") as f:
-            self.assertRaises(ParseError, load, f)
+            self.assertRaises(ParseError, load, f, strict=False)
 
     def testErrorInTransactionList(self) -> None:
         """There is an error in the transaction list."""

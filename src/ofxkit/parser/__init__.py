@@ -1,12 +1,13 @@
-from typing import BinaryIO, TextIO
-
-from bs4 import Tag
+import re
+from dataclasses import replace
+from xml.etree.ElementTree import Element
 
 from ..exceptions import ParseError
 from ..models import (
     Account,
     AccountType,
     Institution,
+    Issue,
     Report,
     Response,
     Signon,
@@ -14,9 +15,10 @@ from ..models import (
     UnmatchedResponse,
 )
 from .bank import parse_statement
-from .investment import parse_investment, securities
-from .reader import OfxPreprocessedFile, soup_maker
-from .values import Options, text, value_of
+from .investment import POSITIONS, parse_investment, securities
+from .qfx import identifier, isolate
+from .reader import OfxPreprocessedFile, Source, parse_tree
+from .values import Options, first, remainder, text, value_of
 
 _STATEMENTS = {
     "stmtrs": AccountType.BANK,
@@ -35,58 +37,65 @@ _LISTINGS = {
 }
 
 
-def _status(node: Tag) -> Status:
+def _status(node: Element) -> Status:
     try:
         code = int(text(node, "code") or "")
     except ValueError as error:
         raise ParseError("Invalid status code") from error
     return Status(
-        code=code, severity=text(node, "severity"), message=text(node, "message")
+        _source=node if node.tag == "status" else None,
+        code=code,
+        severity=text(node, "severity"),
+        message=text(node, "message") or text(node, "message2"),
     )
 
 
-def _response(node: Tag | None) -> Response:
-    status = node.find("status", recursive=False) if node else None
+def _response(node: Element) -> Response:
+    status = node.find("status")
     return Response(
-        transaction_id=text(node, "trnuid"), status=_status(status) if status else None
+        _source=remainder(node, *_STATEMENTS),
+        transaction_id=text(node, "trnuid"),
+        status=_status(status) if status is not None else None,
     )
 
 
-def _signon(node: Tag) -> Signon:
+def _signon(node: Element) -> Signon:
+    status = node.find("status")
     return Signon(
-        status=_status(node.find("status") or node),
+        _source=remainder(
+            node, "userkey", "tskeyexpire", "sesscookie", "accesskey", "userpass"
+        ),
+        status=_status(status if status is not None else node),
         server_time=text(node, "dtserver"),
         language=text(node, "language"),
         profile_updated=text(node, "dtprofup"),
-        intuit_id=text(node, "intu.bid"),
+        intuit_id=identifier(node, "intu.bid"),
+        intuit_user_id=identifier(node, "intu.userid"),
     )
 
 
 def _investment_field(
-    source: Tag, name: str, options: Options, warnings: list[str]
+    source: Element, name: str, options: Options, warnings: list[str]
 ) -> str | None:
-    if field := source.find(name, recursive=False):
+    if (field := source.find(name)) is not None:
         if value := value_of(field):
             return value
         options.warn(warnings, f"Empty {name}")
     return None
 
 
-def _account(node: Tag, options: Options) -> Account | None:
-    listing = node.name == "acctinfo"
-    if listing:
-        info = node.find(list(_LISTINGS))
-        if not info:
-            return None
-        kind = _LISTINGS[info.name]
-    else:
-        kind = _STATEMENTS[node.name]
-    response = _response(node.find_parent(list(_RESPONSES)))
-    description = text(node, "desc") if listing else None
+def _account(
+    node: Element, options: Options, response: Response, description: str | None = None
+) -> Account:
+    listing = node.tag in _LISTINGS
+    kind = _LISTINGS[node.tag] if listing else _STATEMENTS[node.tag]
     if kind == AccountType.INVESTMENT:
-        source = node.find("invacctfrom") or node
+        source = node.find("invacctfrom")
+        if source is None:
+            source = node
         warnings: list[str] = []
         return Account(
+            _source=node if listing else source if source is not node else None,
             kind=kind,
             response=response,
             description=description,
@@ -95,51 +104,176 @@ def _account(node: Tag, options: Options) -> Account | None:
             statement=None if listing else parse_investment(node, options),
             warnings=warnings,
         )
-    source = node.find(["bankacctfrom", "ccacctfrom"]) or node
+    source = next(
+        (child for child in node if child.tag in ("bankacctfrom", "ccacctfrom")),
+        node,
+    )
 
     def field(name: str) -> str | None:
-        item = source.find(name, recursive=False)
-        return (value_of(item) or None) if item else None
+        item = source.find(name)
+        return (value_of(item) or None) if item is not None else None
 
     return Account(
+        _source=node if listing else source if source is not node else None,
         kind=kind,
         response=response,
         description=description,
         account_id=field("acctid"),
         routing_number=field("bankid"),
         branch_id=field("branchid"),
-        account_type=field("accttype"),
+        account_type=field("accttype") or field("accttype2"),
+        account_key=field("acctkey"),
         statement=None if listing else parse_statement(node, options),
     )
 
 
-def parse(stream: BinaryIO | TextIO, options: Options) -> Report:
-    source = OfxPreprocessedFile(stream)
-    root = soup_maker(source.fh).find("ofx")
-    if root is None:
-        raise ParseError("Missing OFX root element")
-    institution = None
-    if fi := root.find("fi"):
-        institution = Institution(organization=text(fi, "org"), id=text(fi, "fid"))
-    signon = root.find("sonrs")
-    report = Report(
-        headers=source.headers,
-        institution=institution,
-        signon=_signon(signon) if signon else None,
-        securities=securities(root),
-    )
-    for node in root.find_all([*_STATEMENTS, *_RESPONSES, "acctinfo"]):
-        if node.name in _RESPONSES:
-            name = _RESPONSES[node.name]
-            if not node.find(name):
-                response = _response(node)
+def _collect_accounts(
+    node: Element, report: Report, options: Options, response: Response
+) -> None:
+    for child in node:
+        if child.tag in _RESPONSES:
+            metadata = _response(child)
+            name = _RESPONSES[child.tag]
+            if first(child, name) is None:
                 report.unmatched_responses.append(
                     UnmatchedResponse(
+                        _source=metadata._source,
                         kind=_STATEMENTS[name],
-                        transaction_id=response.transaction_id,
-                        status=response.status,
+                        transaction_id=metadata.transaction_id,
+                        status=metadata.status,
                     )
                 )
-        elif account := _account(node, options):
-            report.accounts.append(account)
+            _collect_accounts(child, report, options, metadata)
+        elif child.tag in _STATEMENTS or child.tag == "acctinfo":
+            if any(
+                n is not child and (n.tag in _STATEMENTS or n.tag == "acctinfo")
+                for n in child.iter()
+            ):
+                raise ParseError("Nested OFX statements")
+            if child.tag == "acctinfo":
+                description = text(child, "desc")
+                report.accounts.extend(
+                    _account(info, options, response, description)
+                    for info in child
+                    if info.tag in _LISTINGS
+                )
+            else:
+                context = (
+                    options
+                    if options.strict
+                    else replace(options, account_index=len(report.accounts))
+                )
+                report.accounts.append(_account(child, context, response))
+        elif len(child):
+            _collect_accounts(child, report, options, response)
+
+
+def parse(data: Source, options: Options) -> Report:
+    if options.strict and options.custom_date_format:
+        raise ValueError("Custom dates require strict=False")
+    source = OfxPreprocessedFile(
+        data,
+        strict=options.strict,
+        qfx=options.profile == "qfx",
+        diagnostics=options.diagnostics,
+    )
+    root = parse_tree(source)
+    if root.tag != "ofx" or any(n is not root for n in root.iter("ofx")):
+        raise ParseError("Expected a single OFX root element")
+    extensions, detached = (
+        isolate(root, options.diagnostics)
+        if "<INTU." in source.text
+        or (not options.strict and re.search(r"<[Ii][Nn][Tt][Uu]\.", source.text))
+        else ((), [])
+    )
+    institution = None
+    signons = root.iter("sonrs")
+    signon = next(signons, None)
+    if next(signons, None) is not None:
+        raise ParseError("Ambiguous sign-on response")
+    fi = signon.find("fi") if signon is not None else None
+    if fi is None:
+        fi = root.find("fi")
+    if fi is not None:
+        if (signon is not None and len(signon.findall("fi")) > 1) or len(
+            fi.findall("fid")
+        ) > 1:
+            raise ParseError("Ambiguous financial institution identifier")
+        institution = Institution(
+            organization=(fi.findtext("org") or "").strip() or None,
+            id=(fi.findtext("fid") or "").strip() or None,
+        )
+    metadata = remainder(
+        root,
+        "signonmsgsrsv1",
+        "sonrs",
+        "signonmsgsrqv1",
+        "sonrq",
+        "fi",
+        "bankmsgsrsv1",
+        "creditcardmsgsrsv1",
+        "invstmtmsgsrsv1",
+        "seclistmsgsrsv1",
+        "signupmsgsrsv1",
+        "seclist",
+        "secinfo",
+        "acctinfors",
+        *_STATEMENTS,
+        *_RESPONSES,
+    )
+    metadata.extend(n for n in root if n.tag in ("seclistmsgsrsv1", "signupmsgsrsv1"))
+    report = Report(
+        _source=metadata,
+        _extensions=extensions,
+        diagnostics=options.diagnostics,
+        headers=source.headers,
+        institution=institution,
+        signon=_signon(signon) if signon is not None else None,
+        securities=securities(root, options),
+    )
+    _collect_accounts(root, report, options, Response())
+    for node, children in detached:
+        node.extend(children)
+    if not options.strict:
+        _diagnose(report)
     return report
+
+
+def _diagnose(report: Report) -> None:
+    accounts: dict[tuple[str | None, ...], set[str]] = {}
+    for i, account in enumerate(report.accounts):
+        statement = account.statement
+        if statement is None:
+            continue
+        key = (
+            account.kind,
+            account.routing_number,
+            account.branch_id,
+            account.broker_id,
+            account.account_id,
+            account.account_type,
+        )
+        seen = accounts.setdefault(key, set()) if account.account_id else set()
+        rejected = {
+            item.index
+            for item in statement.discarded_entries
+            if item.tag not in POSITIONS and item.tag != "stmttrnp"
+        }
+        index = 0
+        for entry in statement.transactions:
+            while index in rejected:
+                index += 1
+            if entry.id:
+                if entry.id in seen:
+                    report.diagnostics.append(
+                        Issue(
+                            code="DUPLICATE_FITID",
+                            severity="error",
+                            account_index=i,
+                            index=index,
+                        )
+                    )
+                seen.add(entry.id)
+            index += 1
+        if statement.warnings or account.warnings:
+            report.diagnostics.append(Issue(code="INVALID_FIELD", account_index=i))

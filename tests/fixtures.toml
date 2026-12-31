@@ -98,6 +98,11 @@ source = "ofxparse-0.21"
 purpose = "CDATA payee and memo"
 sha256 = "07634c16e2bf72f8b132ee00635245d1bab04c5f0cfb0859873dba68d0305628"
 
+["synthetic/bank.qfx"]
+source = "OFX 2.3 bank statement with invented QFX metadata"
+purpose = "Preserve Intuit identifiers, a UTC offset and UTF-8 text in compatibility mode"
+sha256 = "2832085dc3e899a8ee0b6188779701dd16188df83c54281c39090c2e7d8d15f1"
+
 ["synthetic/brokerage.ofx"]
 source = "OFX 2.3 section 13.12"
 purpose = "Stock purchase, transfer to a bank and market value"
@@ -112,6 +117,11 @@ sha256 = "2d201a4067db4b926f75a4118db36c8baab65dcab0514d5799de76c6559c6818"
 source = "OFX 2.3 sections 11.14 and 16.5"
 purpose = "Bank and credit card responses with shared FITID and minute precision"
 sha256 = "fe4c75f83d54b07d728e497f320f0465cbd14f8183b5d6f7cc8585ca7077486d"
+
+["synthetic/retirement.qfx"]
+source = "Invented OFX 2.3 savings and investment statements with QFX sign-on metadata"
+purpose = "Account-scoped FITIDs, foreign currency, retirement contributions and QFX export"
+sha256 = "f0bb056c60f2a5ec55e95470c7b0916cffc09aa43841e79a7f0c12346b1e428e"
 
 ["td_ameritrade.ofx"]
 source = "ofxparse-0.21"

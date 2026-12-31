@@ -38,7 +38,7 @@ def test_money_preserves_exact_decimal(
 ) -> None:
     group, point = separators
     text = f"{amount:+,.8f}".translate(str.maketrans({",": group, ".": point}))
-    statement = loads(bank(amount=text)).accounts[0].statement
+    statement = loads(bank(amount=text), strict=False).accounts[0].statement
     assert isinstance(statement, Statement)
     (entry,) = statement.transactions
     assert entry.amount is not None
@@ -65,8 +65,8 @@ def test_invalid_grouping_discards_only_bad_record(
         + "</BANKTRANLIST></STMTRS></OFX>"
     )
     with pytest.raises(ParseError, match="Amount"):
-        loads(data)
-    statement = loads(data, fail_fast=False).accounts[0].statement
+        loads(data, strict=False)
+    statement = loads(data, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert [(t.id, t.amount) for t in statement.transactions] == [
         ("a", Decimal(10)),
@@ -75,3 +75,32 @@ def test_invalid_grouping_discards_only_bad_record(
     (bad,) = statement.discarded_entries
     assert bad.tag == "stmttrn" and bad.index == 1
     assert "Amount" in bad.error
+
+
+@given(
+    st.text(alphabet="0123456789", min_size=1, max_size=16),
+    st.decimals(min_value=-(10**10), max_value=10**10, places=5),
+    st.text(alphabet="abcXYZé漢&<>0123", min_size=1, max_size=24),
+    st.booleans(),
+)
+def test_qfx_roundtrip(
+    identifier: str, amount: Decimal, value: str, legacy: bool
+) -> None:
+    from html import escape
+
+    from ofxkit import dumps
+
+    from .test_qfx import LEGACY, QFX
+
+    data = (LEGACY if legacy else QFX).replace("00010", identifier)
+    data = data.replace(
+        "<STMTTRN>", f"<STMTTRN><INTU.NOTE>{escape(value)}</INTU.NOTE>", 1
+    )
+    report = loads(data, profile="qfx")
+    statement = report.accounts[0].statement
+    assert isinstance(statement, Statement)
+    statement.transactions[0].amount = amount
+    parsed = loads(dumps(report, profile="qfx"), profile="qfx")
+    assert parsed.qfx.institution_id == identifier
+    assert parsed.qfx.extensions[0].value == value
+    assert parsed == report

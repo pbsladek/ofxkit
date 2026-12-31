@@ -8,7 +8,7 @@ digest alone cannot establish privacy, safety or redistribution rights.
 
 The 24 files labeled `ofxparse-0.21` were adapted from the
 [MIT-licensed upstream test corpus](https://github.com/jseutter/ofxparse/tree/25aa80072be71da9f4ea0924ae1d1aaea2d5820c/tests/fixtures).
-The repository retains its license and credits. Bank names in these filenames
+The repository retains the original MIT notice. Bank names in these filenames
 identify historical format examples. They do not establish endorsement or
 direct publication by the named bank. The review covered identifiers, cookies,
 employer details, names, memos and contact patterns. We replaced cookies and
@@ -19,14 +19,24 @@ statement files from both distributions.
 
 The files under `tests/fixtures/synthetic/` are original MIT-licensed examples
 with invented data. The [FDX OFX Work Group](https://financialdataexchange.org/about-fdx/ofx-work-group/)
-publishes the format specifications. We used the examples as references without
-copying their statements, schemas or archives.
+publishes the format specifications. The fixtures use invented statements.
+The [official downloads](../references/ofx/README.md) are stored separately
+from the test corpus.
 
 | Fixture | Reference and checks |
 | --- | --- |
 | `mixed.ofx` | [OFX Banking 2.3 §11.14](https://financialdataexchange.org/wp-content/uploads/2025/12/OFX-Banking-Specification-v2.3.pdf#page=345) and [§16.5](https://financialdataexchange.org/wp-content/uploads/2025/12/OFX-Banking-Specification-v2.3.pdf#page=637). Check minute precision, a shared FITID across accounts, balances and a bank/card round trip. |
 | `brokerage.ofx` | [OFX Banking 2.3 §13.12](https://financialdataexchange.org/wp-content/uploads/2025/12/OFX-Banking-Specification-v2.3.pdf#page=520). Check commissions, trade totals, cash transfers, account direction and position values. |
+| `bank.qfx` | Synthetic OFX 2.3 bank statement with Intuit metadata. Check UTF-8, leading zeros, the UTC offset and strict QFX round trips. |
+| `retirement.qfx` | Synthetic savings and retirement statements. Check an investment purchase, Intuit fields and a shared FITID in separate accounts. |
 | `card.qfx` | [OFX 1.0.2](https://financialdataexchange.org/about-fdx/ofx-work-group/). Check legacy SGML, a time offset and a leading-zero transaction ID. |
+
+The in-memory portfolio in `tests/test_investment_write.py` covers all seven
+versions. It combines bank and card records with all 20 investment transaction
+types, a cash movement, five position types and five security types. All
+values are invented. The test reuses a security ID to check record identity.
+The QFX tests exercise that portfolio across all seven versions. Property
+tests vary decimal amounts and extension values in SGML and XML.
 
 ## Adding a case
 

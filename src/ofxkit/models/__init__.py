@@ -17,8 +17,9 @@ from .investment import (
     Security,
     SecurityId,
 )
+from .profile import Issue, Profile, QfxExtension, QfxMetadata
 from .statement import InvestmentStatement, Statement
-from .transaction import Transaction
+from .transaction import PendingTransaction, Transaction
 
 __all__ = [
     "Account",
@@ -30,7 +31,12 @@ __all__ = [
     "Institution",
     "InvestmentStatement",
     "InvestmentTransaction",
+    "Issue",
+    "PendingTransaction",
     "Position",
+    "Profile",
+    "QfxExtension",
+    "QfxMetadata",
     "Report",
     "Response",
     "Security",

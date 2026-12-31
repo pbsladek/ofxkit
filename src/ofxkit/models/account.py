@@ -1,7 +1,9 @@
 from dataclasses import dataclass, field
+from xml.etree.ElementTree import Element
 
 from .common import AccountRef, Institution, Response, Signon, UnmatchedResponse
 from .investment import Security, SecurityId
+from .profile import Issue, QfxExtension, QfxMetadata
 from .statement import InvestmentStatement, Statement
 
 
@@ -16,12 +18,24 @@ class Account(AccountRef):
 
 @dataclass(slots=True, kw_only=True, repr=False)
 class Report:
+    _source: Element | None = field(default=None, compare=False, repr=False)
     headers: dict[str, str | None] = field(default_factory=dict)
     accounts: list[Account] = field(default_factory=list)
     institution: Institution | None = None
     signon: Signon | None = None
     unmatched_responses: list[UnmatchedResponse] = field(default_factory=list)
     securities: list[Security] = field(default_factory=list)
+    diagnostics: list[Issue] = field(default_factory=list, compare=False)
+    _extensions: tuple[QfxExtension, ...] = field(default=(), compare=False, repr=False)
+
+    @property
+    def qfx(self) -> QfxMetadata:
+        """Current sign-on identifiers and a snapshot of imported extensions."""
+        return QfxMetadata(
+            institution_id=self.signon.intuit_id if self.signon else None,
+            user_id=self.signon.intuit_user_id if self.signon else None,
+            extensions=self._extensions,
+        )
 
     @property
     def first_account(self) -> Account | None:

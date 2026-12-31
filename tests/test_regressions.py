@@ -25,7 +25,7 @@ from .support import bank
 
 
 def transaction(source: BinaryIO | TextIO) -> Transaction:
-    statement = load(source).accounts[0].statement
+    statement = load(source, strict=False).accounts[0].statement
     assert isinstance(statement, Statement)
     return statement.transactions[0]
 
@@ -58,7 +58,7 @@ def test_unicode_text_and_cdata() -> None:
         "<NAME><![CDATA[č <SHOP> & 東京]]></NAME>"
     )
     assert transaction(StringIO(source)).payee == "č <SHOP> & 東京"
-    statement = loads(source).accounts[0].statement
+    statement = loads(source, strict=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert statement.transactions[0].payee == "č <SHOP> & 東京"
 
@@ -72,11 +72,14 @@ def test_empty_tags() -> None:
     source = bank("<NAME/><MEMO /><DTAVAIL/><CHECKNUM/>").replace(
         "<OFX>", "<OFX><FI><ORG/><FID/></FI>"
     )
-    report = load(StringIO(source))
+    report = load(StringIO(source), strict=False)
     account = report.accounts[0]
     assert report.institution is not None
     assert report.institution.id is report.institution.organization is None
-    assert loads(dumps(report)).institution == report.institution
+    assert (
+        loads(dumps(report, strict=False), strict=False).institution
+        == report.institution
+    )
     assert isinstance(account.statement, Statement)
     (entry,) = account.statement.transactions
     assert entry.available_date is None
@@ -112,7 +115,7 @@ def test_destination_is_not_the_source() -> None:
     source = bank(
         "<CCACCTTO><ACCTID>987</ACCTID></CCACCTTO><CHECKNUM>1</CHECKNUM><CHKNUM>2</CHKNUM>"
     )
-    account = load(StringIO(source)).accounts[0]
+    account = load(StringIO(source), strict=False).accounts[0]
     assert account.account_id is None
     assert isinstance(account.statement, Statement)
     (entry,) = account.statement.transactions
@@ -131,7 +134,9 @@ def test_invalid_amounts(amount: str) -> None:
 
 def test_recover_bad_investment_without_losing_next_entry() -> None:
     source = "<OFX><INVSTMTRS><INVTRANLIST><BUYMF><UNITS>oops</BUYMF><BUYMF><UNITS>2</BUYMF></INVTRANLIST><INVPOSLIST><POSMF><UNITS>oops</POSMF><POSMF><UNITS>3</POSMF></INVPOSLIST></INVSTMTRS></OFX>"
-    statement = load(StringIO(source), fail_fast=False).accounts[0].statement
+    statement = (
+        load(StringIO(source), strict=False, fail_fast=False).accounts[0].statement
+    )
     assert isinstance(statement, InvestmentStatement)
     assert len(statement.discarded_entries) == 2
     (trade,) = statement.transactions
@@ -140,9 +145,9 @@ def test_recover_bad_investment_without_losing_next_entry() -> None:
 
 
 def test_custom_date_format_is_local_to_parse() -> None:
-    account = load(StringIO(bank(date="310124")), custom_date_format="%d%m%y").accounts[
-        0
-    ]
+    account = load(
+        StringIO(bank(date="310124")), strict=False, custom_date_format="%d%m%y"
+    ).accounts[0]
     assert isinstance(account.statement, Statement)
     assert account.statement.transactions[0].posted_date == datetime(2024, 1, 31)
     with pytest.raises(ValueError):
@@ -155,13 +160,13 @@ def test_bank_and_card_round_trip(tmp_path: Path) -> None:
         "9007199254740993.01",
     )
     card = "<CCSTMTRS><CCACCTFROM><ACCTID>003</CCACCTFROM><LEDGERBAL><BALAMT>0<DTASOF>20240403</LEDGERBAL></CCSTMTRS>"
-    report = load(StringIO(source.replace("</OFX>", card + "</OFX>")))
+    report = load(StringIO(source.replace("</OFX>", card + "</OFX>")), strict=False)
     assert isinstance(report.accounts[0].statement, Statement)
     report.accounts[0].statement.transactions[0].id = "edited"
     path = tmp_path / "mixed.ofx"
-    dump(report, path, tabs=1)
+    dump(report, path, strict=False, tabs=1)
     with path.open("rb") as stream:
-        checking, credit = load(stream).accounts
+        checking, credit = load(stream, strict=False).accounts
     assert isinstance(checking.statement, Statement)
     (entry,) = checking.statement.transactions
     assert entry.id == "edited"
@@ -175,7 +180,7 @@ def test_bank_and_card_round_trip(tmp_path: Path) -> None:
 
 
 def test_utility_edit(tmp_path: Path) -> None:
-    document = Editor(bank("<NAME>Store</NAME>"))
+    document = Editor(bank("<NAME>Store</NAME>"), strict=False)
     document["stmttrn"][0].name = "Café & Co"
     path = tmp_path / "edit.qfx"
     document.write(path)
@@ -194,8 +199,8 @@ def test_position_restored_after_failed_parse() -> None:
 def test_invalid_availability_date_in_recovery_mode() -> None:
     source = bank("<DTAVAIL>20240431</DTAVAIL>")
     with pytest.raises(ParseError, match="dtavail"):
-        loads(source)
-    statement = loads(source, fail_fast=False).accounts[0].statement
+        loads(source, strict=False)
+    statement = loads(source, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert not statement.transactions
     assert len(statement.discarded_entries) == 1
@@ -204,8 +209,8 @@ def test_invalid_availability_date_in_recovery_mode() -> None:
 def test_bad_investment_balances() -> None:
     source = "<OFX><INVSTMTRS><INVBAL><AVAILCASH>Infinity<BUYPOWER>10</INVBAL></INVSTMTRS></OFX>"
     with pytest.raises(ParseError, match="availcash"):
-        loads(source)
-    statement = loads(source, fail_fast=False).accounts[0].statement
+        loads(source, strict=False)
+    statement = loads(source, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
     assert len(statement.warnings) == 1
     assert statement.available_cash is None
@@ -213,11 +218,14 @@ def test_bad_investment_balances() -> None:
 
 
 def test_investment_write_does_not_truncate_file(tmp_path: Path) -> None:
-    report = loads("<OFX><INVSTMTRS></INVSTMTRS></OFX>")
+    report = loads("<OFX><INVSTMTRS></INVSTMTRS></OFX>", strict=False)
+    statement = report.accounts[0].statement
+    assert isinstance(statement, InvestmentStatement)
+    statement.transactions.append(InvestmentTransaction(transaction_type="invalid"))
     path = tmp_path / "existing.ofx"
     path.write_bytes(b"original")
     with pytest.raises(ValueError, match="investment"):
-        dump(report, path)
+        dump(report, path, strict=False)
     assert path.read_bytes() == b"original"
 
 
@@ -229,20 +237,20 @@ def test_response_ids_and_encoding(tmp_path: Path) -> None:
         "<BANKACCTFROM><ACCTID>2</BANKACCTFROM></STMTRS></STMTTRNRS></OFX>"
     )
     path = tmp_path / "multiple.qfx"
-    dump(loads(source), path)
+    dump(loads(source, strict=False), path, strict=False)
     output = path.read_bytes().decode("cp1252")
     assert output.count("<MESSAGE>Café") == 1
     assert output.count("<TRNUID>1") == output.count("<TRNUID>2") == 1
 
 
 def test_edit_xml_tree_and_reload() -> None:
-    document = Editor(BytesIO(bank("<NAME>Shop</NAME>").encode()))
+    document = Editor(BytesIO(bank("<NAME>Shop</NAME>").encode()), strict=False)
     assert document.xml is not None
     name = document.xml.find(".//NAME")
     assert name is not None
     name.text = "New & Used"
     document.reload_xml()
-    statement = loads(str(document)).accounts[0].statement
+    statement = loads(str(document), strict=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert statement.transactions[0].payee == "New & Used"
 
@@ -252,7 +260,7 @@ def test_edit_xml_tree_and_reload() -> None:
 )
 def test_bad_minute_timestamps(date: str) -> None:
     with pytest.raises(ParseError, match="dtposted"):
-        loads(bank(date=date))
+        loads(bank(date=date), strict=False)
 
 
 def test_partial_statement_recovery() -> None:
@@ -261,8 +269,8 @@ def test_partial_statement_recovery() -> None:
         "<BANKTRANLIST><DTSTART>invalid</DTSTART><DTEND>202404021545</DTEND>",
     )
     with pytest.raises(ParseError, match="dtstart"):
-        loads(data)
-    statement = loads(data, fail_fast=False).accounts[0].statement
+        loads(data, strict=False)
+    statement = loads(data, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert statement.start_date is None
     assert statement.end_date == datetime(2024, 4, 2, 15, 45)
@@ -273,8 +281,8 @@ def test_partial_statement_recovery() -> None:
 def test_invalid_exchange_rate() -> None:
     data = bank("<CURRENCY><CURRATE>1,23.4</CURRATE><CURSYM>USD</CURSYM></CURRENCY>")
     with pytest.raises(ParseError, match="currency rate"):
-        loads(data)
-    statement = loads(data, fail_fast=False).accounts[0].statement
+        loads(data, strict=False)
+    statement = loads(data, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert statement.transactions == []
     assert len(statement.discarded_entries) == 1
@@ -283,22 +291,25 @@ def test_invalid_exchange_rate() -> None:
 def test_empty_broker_id() -> None:
     data = "<OFX><INVSTMTRS><INVACCTFROM><BROKERID/><ACCTID>EXAMPLE</ACCTID></INVACCTFROM></INVSTMTRS></OFX>"
     with pytest.raises(ParseError, match="brokerid"):
-        loads(data)
-    account = loads(data, fail_fast=False).accounts[0]
+        loads(data, strict=False)
+    account = loads(data, strict=False, fail_fast=False).accounts[0]
     assert account.account_id == "EXAMPLE"
     assert account.warnings == ["Empty brokerid"]
 
 
 def test_bad_signon_code() -> None:
     with pytest.raises(ParseError, match="status code"):
-        loads("<OFX><SONRS><STATUS><CODE>invalid</CODE></STATUS></SONRS></OFX>")
+        loads(
+            "<OFX><SONRS><STATUS><CODE>invalid</CODE></STATUS></SONRS></OFX>",
+            strict=False,
+        )
 
 
 def test_invalid_position_date() -> None:
     data = "<OFX><INVSTMTRS><INVPOSLIST><POSMF><DTPRICEASOF>invalid</POSMF><POSMF><UNITS>4</POSMF></INVPOSLIST></INVSTMTRS></OFX>"
     with pytest.raises(ParseError, match="posmf"):
-        loads(data)
-    statement = loads(data, fail_fast=False).accounts[0].statement
+        loads(data, strict=False)
+    statement = loads(data, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
     assert len(statement.discarded_entries) == 1
     assert [p.units for p in statement.positions] == [4]
@@ -308,4 +319,4 @@ def test_decimal_overflow_with_traps_disabled() -> None:
     with localcontext() as context:
         context.traps[InvalidOperation] = False
         with pytest.raises(ParseError, match="Amount"):
-            loads(bank(amount="1e99999999999999999999999999"))
+            loads(bank(amount="1e99999999999999999999999999"), strict=False)

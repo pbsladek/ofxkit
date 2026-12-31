@@ -1,4 +1,4 @@
-"""Measure model allocations and parsing time using synthetic in-memory data."""
+"""Measure time and peak allocations using synthetic in-memory data."""
 
 import gc
 import platform
@@ -8,11 +8,26 @@ from decimal import Decimal
 from statistics import median
 from time import perf_counter
 
-from ofxkit import Account, AccountType, Position, Statement, Transaction, loads
+from ofxkit import Account, AccountType, Position, Report, Transaction, dumps, loads
+from ofxkit.editor import Editor
 
 MODEL_COUNT = 10_000
 ENTRY_COUNT = 1_000
-RUNS = 5
+RUNS = 7
+SGML = (
+    "OFXHEADER:100\r\nDATA:OFXSGML\r\nVERSION:102\r\nSECURITY:NONE\r\n"
+    "ENCODING:UTF-8\r\nCHARSET:NONE\r\nCOMPRESSION:NONE\r\n"
+    "OLDFILEUID:NONE\r\nNEWFILEUID:NONE\r\n\r\n"
+)
+XML = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<?OFX OFXHEADER="200" VERSION="230" SECURITY="NONE" OLDFILEUID="NONE" NEWFILEUID="NONE"?>'
+)
+STATUS = "<STATUS><CODE>0</CODE><SEVERITY>INFO</SEVERITY></STATUS>"
+SIGNON = (
+    f"<SIGNONMSGSRSV1><SONRS>{STATUS}<DTSERVER>20260201</DTSERVER>"
+    "<LANGUAGE>ENG</LANGUAGE></SONRS></SIGNONMSGSRSV1>"
+)
 
 
 def model_memory(factory: Callable[[], object]) -> int:
@@ -26,24 +41,67 @@ def model_memory(factory: Callable[[], object]) -> int:
         tracemalloc.stop()
 
 
-def parse_time() -> float:
+def bank_data(*, xml: bool) -> bytes:
     entries = "".join(
-        f"<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260101<TRNAMT>-1.23<FITID>{index}</STMTTRN>"
+        (
+            f"<STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>202601{1 + index % 28:02}101210.123[-5:EST]</DTPOSTED>"
+            f"<TRNAMT>-1.23</TRNAMT><FITID>{index}</FITID><NAME>Example {index}</NAME>"
+            "<MEMO>Food &amp; Drink</MEMO></STMTTRN>"
+            if xml
+            else f"<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260101<TRNAMT>-1.23<FITID>{index}</STMTTRN>"
+        )
         for index in range(ENTRY_COUNT)
     )
-    data = (
-        f"<OFX><STMTRS><BANKTRANLIST>{entries}</BANKTRANLIST></STMTRS></OFX>".encode()
+    return (
+        f"{XML if xml else SGML}<OFX>{SIGNON}<BANKMSGSRSV1><STMTTRNRS><TRNUID>1</TRNUID>{STATUS}"
+        "<STMTRS><CURDEF>USD</CURDEF><BANKACCTFROM><BANKID>123</BANKID><ACCTID>1</ACCTID>"
+        "<ACCTTYPE>CHECKING</ACCTTYPE></BANKACCTFROM><BANKTRANLIST>"
+        f"<DTSTART>20260101</DTSTART><DTEND>20260201</DTEND>{entries}</BANKTRANLIST>"
+        "<LEDGERBAL><BALAMT>0</BALAMT><DTASOF>20260201</DTASOF></LEDGERBAL>"
+        "</STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>"
+    ).encode()
+
+
+def investment_data() -> bytes:
+    entries = "".join(
+        f"<BUYSTOCK><INVBUY><INVTRAN><FITID>{index}<DTTRADE>20250101</INVTRAN>"
+        f"<SECID><UNIQUEID>TEST{index}<UNIQUEIDTYPE>CUSIP</SECID><UNITS>5"
+        "<UNITPRICE>42.123<COMMISSION>0.50<TOTAL>-211.115<SUBACCTSEC>CASH<SUBACCTFUND>CASH</INVBUY><BUYTYPE>BUY</BUYSTOCK>"
+        for index in range(ENTRY_COUNT)
     )
+    return (
+        f"{SGML}<OFX>{SIGNON}<INVSTMTMSGSRSV1><INVSTMTTRNRS><TRNUID>1</TRNUID>{STATUS}"
+        "<INVSTMTRS><DTASOF>20260201<CURDEF>USD<INVACCTFROM><BROKERID>TEST<ACCTID>1</INVACCTFROM>"
+        f"<INVTRANLIST><DTSTART>20250101<DTEND>20260201{entries}</INVTRANLIST>"
+        "</INVSTMTRS></INVSTMTTRNRS></INVSTMTMSGSRSV1></OFX>"
+    ).encode()
+
+
+def parse_statement(data: bytes, *, strict: bool = True) -> Report:
+    report = loads(data, strict=strict)
+    (account,) = report.accounts
+    assert account.statement is not None
+    assert len(account.statement.transactions) == ENTRY_COUNT
+    return report
+
+
+def measure(label: str, operation: Callable[[], object]) -> None:
+    operation()
     timings = []
     for _ in range(RUNS):
         gc.collect()
         start = perf_counter()
-        report = loads(data)
+        result = operation()
         timings.append(perf_counter() - start)
-        (account,) = report.accounts
-        assert isinstance(account.statement, Statement)
-        assert len(account.statement.transactions) == ENTRY_COUNT
-    return median(timings)
+        del result
+    gc.collect()
+    tracemalloc.start()
+    try:
+        operation()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    print(f"| {label} | {median(timings) * 1000:.2f} | {peak / 1024:.0f} |")
 
 
 def main() -> None:
@@ -60,9 +118,32 @@ def main() -> None:
     print(f"- Transaction {model_memory(transaction)} bytes")
     print(f"- Position {model_memory(Position)} bytes")
     print(f"- Account {model_memory(lambda: Account(kind=AccountType.BANK))} bytes")
-    print(
-        f"- Median for {ENTRY_COUNT:,} transactions over {RUNS} parses was {parse_time() * 1000:.1f} ms"
+    sgml = bank_data(xml=False)
+    xml = bank_data(xml=True)
+    legacy = xml.replace(b"&amp;", b"&")
+    trades = investment_data()
+    report = parse_statement(xml)
+    bank = parse_statement(sgml)
+    portfolio = parse_statement(trades)
+    assert parse_statement(dumps(portfolio).encode()) == portfolio
+    editor = Editor(xml)
+    assert parse_statement(dumps(report).encode()).accounts == report.accounts
+    assert parse_statement(legacy, strict=False).accounts == report.accounts
+    print(f"\n{ENTRY_COUNT:,} entries per statement, {RUNS} timed runs\n")
+    print("| Workload | Median (ms) | Peak Python allocations (KiB) |")
+    print("| --- | ---: | ---: |")
+    measure("Parse bank SGML", lambda: parse_statement(sgml))
+    measure("Parse bank XML", lambda: parse_statement(xml))
+    measure("Parse investment SGML", lambda: parse_statement(trades))
+    measure(
+        "Parse bank data with bare ampersands",
+        lambda: parse_statement(legacy, strict=False),
     )
+    measure("Write investment SGML", lambda: dumps(portfolio))
+    measure("Write bank SGML", lambda: dumps(bank))
+    measure("Write bank XML", lambda: dumps(report))
+    measure("Open bank XML in editor", lambda: Editor(xml))
+    measure("Serialize editor", lambda: str(editor))
 
 
 if __name__ == "__main__":
