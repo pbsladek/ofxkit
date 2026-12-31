@@ -45,7 +45,7 @@ def validate_sample(data: bytes) -> None:
         prefix.replace("\r", "\n"),
     ):
         raise ValueError("unexpected legacy encoding")
-    normalized = OfxPreprocessedFile(StringIO(text)).fh.read()
+    normalized = OfxPreprocessedFile(text).text
     depth = 0
     for event, tag in ET.iterparse(
         StringIO(normalized[normalized.index("<") :]), events=("start", "end")

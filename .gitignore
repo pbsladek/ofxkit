@@ -14,6 +14,11 @@ build/
 !tests/fixtures/**/*.ofx
 !tests/fixtures/**/*.qfx
 
+# Keep third-party OFX downloads and any unpacked copies local.
+/references/ofx/*
+!/references/ofx/README.md
+!/references/ofx/SHA256SUMS
+
 .mypy_cache/
 .hypothesis/
 coverage.json

@@ -18,7 +18,7 @@ from .support import bank
 
 
 def test_tree_operations(tmp_path: Path) -> None:
-    doc = Editor()
+    doc = Editor(strict=False)
     with pytest.raises(InvalidStructureError):
         doc.reload_xml()
     assert str(doc).endswith("<OFX></OFX>")
@@ -48,8 +48,8 @@ def test_tree_operations(tmp_path: Path) -> None:
     assert ["<MEMO>one", 2] in doc.format()
     path = tmp_path / "test.qfx"
     doc.write(path)
-    assert Editor(path)["memo"][0].data == "one"
-    assert Editor(str(path))["memo"][0].data == "one"
+    assert Editor(path, strict=False)["memo"][0].data == "one"
+    assert Editor(str(path), strict=False)["memo"][0].data == "one"
 
 
 @pytest.mark.parametrize(
@@ -57,16 +57,16 @@ def test_tree_operations(tmp_path: Path) -> None:
 )
 def test_invalid_tree(text: str) -> None:
     with pytest.raises(InvalidStructureError):
-        Editor(text)
+        Editor(text, strict=False)
 
 
 def test_editing_preserves_encoding(tmp_path: Path) -> None:
     path = tmp_path / "file.ofx"
-    doc = Editor("ENCODING:USASCII\nCHARSET:1252\n\n" + bank())
+    doc = Editor("ENCODING:USASCII\nCHARSET:1252\n\n" + bank(), strict=False)
     doc["stmttrn"][0].memo = "Café & Tea"
     doc.write(path)
     assert b"Caf\xe9 &amp; Tea" in path.read_bytes()
-    assert Editor(path)["memo"][0].data == "Café & Tea"
+    assert Editor(path, strict=False)["memo"][0].data == "Café & Tea"
 
 
 def test_printer_fields_roundtrip() -> None:
@@ -76,12 +76,13 @@ def test_printer_fields_roundtrip() -> None:
             "<CCACCTTO><ACCTID>DEST</ACCTID></CCACCTTO>"
             "<ORIGCURRENCY><CURRATE>1.234</CURRATE><CURSYM>EUR</CURSYM></ORIGCURRENCY>",
             date="00000000",
-        )
+        ),
+        strict=False,
     )
     output = StringIO()
-    dump(document, output)
+    dump(document, output, strict=False)
     original = document.accounts[0].statement
-    parsed = loads(output.getvalue()).accounts[0].statement
+    parsed = loads(output.getvalue(), strict=False).accounts[0].statement
     assert isinstance(original, Statement) and isinstance(parsed, Statement)
     (before,) = original.transactions
     (after,) = parsed.transactions
@@ -93,20 +94,22 @@ def test_printer_fields_roundtrip() -> None:
 
 
 def test_writer_after_failure() -> None:
-    report = loads(bank())
+    report = loads(bank(), strict=False)
     closed = StringIO()
     closed.close()
     with pytest.raises(ValueError, match="closed"):
-        dump(report, closed)
-    assert dumps(report).endswith("</OFX>")
+        dump(report, closed, strict=False)
+    assert dumps(report, strict=False).endswith("</OFX>")
     report.accounts.append(Account(kind=AccountType.BANK))
     with pytest.raises(TypeError, match="statement"):
-        dumps(report)
+        dumps(report, strict=False)
 
 
 def test_editor_handles_none_encoding(tmp_path: Path) -> None:
-    document = Editor("ENCODING:NONE\nCHARSET:NONE\n\n" + bank("<NAME>Café</NAME>"))
+    document = Editor(
+        "ENCODING:NONE\nCHARSET:NONE\n\n" + bank("<NAME>Café</NAME>"), strict=False
+    )
     path = tmp_path / "unicode.ofx"
     document.write(path)
     assert "Café" in path.read_text(encoding="utf-8")
-    assert Editor(path)["name"][0].data == "Café"
+    assert Editor(path, strict=False)["name"][0].data == "Café"

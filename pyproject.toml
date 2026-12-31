@@ -6,10 +6,11 @@ build-backend = "uv_build"
 name = "ofxkit"
 version = "0.1.0"
 description = "Parse OFX and QFX bank, credit card, and investment statements"
+authors = [{ name = "Paul Sladek" }]
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MIT"
-license-files = ["LICENSE", "AUTHORS"]
+license-files = ["LICENSE"]
 dependencies = ["beautifulsoup4>=4.12"]
 
 [dependency-groups]

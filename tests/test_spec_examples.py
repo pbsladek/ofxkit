@@ -22,10 +22,10 @@ from .support import bank, open_file
 
 def test_mixed_report_roundtrip() -> None:
     with open_file("synthetic/mixed.ofx") as stream:
-        report = load(stream)
+        report = load(stream, strict=False)
     buffer = StringIO()
-    dump(report, buffer)
-    for parsed in (report, loads(buffer.getvalue())):
+    dump(report, buffer, strict=False)
+    for parsed in (report, loads(buffer.getvalue(), strict=False)):
         checking, card = parsed.accounts
         assert (checking.kind, card.kind) == (AccountType.BANK, AccountType.CREDIT_CARD)
         assert isinstance(checking.statement, Statement)
@@ -47,7 +47,7 @@ def test_mixed_report_roundtrip() -> None:
 
 def test_mixed_brokerage_records() -> None:
     with open_file("synthetic/brokerage.ofx") as stream:
-        (account,) = load(stream).accounts
+        (account,) = load(stream, strict=False).accounts
     assert isinstance(account.statement, InvestmentStatement)
     trade, cash = account.statement.transactions
     (position,) = account.statement.positions
@@ -76,7 +76,7 @@ def test_mixed_brokerage_records() -> None:
 
 def test_legacy_card() -> None:
     with open_file("synthetic/card.qfx") as stream:
-        (account,) = load(stream).accounts
+        (account,) = load(stream, strict=False).accounts
     assert account.kind == AccountType.CREDIT_CARD
     assert isinstance(account.statement, Statement)
     (entry,) = account.statement.transactions
@@ -89,7 +89,7 @@ def test_legacy_card() -> None:
     "amount", ["<!--123-->-12.34", "-12.<!--99-->34", "<![CDATA[-12.34]]>"]
 )
 def test_comment_does_not_change_amount(amount: str) -> None:
-    statement = loads(bank(amount=amount)).accounts[0].statement
+    statement = loads(bank(amount=amount), strict=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert statement.transactions[0].amount == Decimal("-12.34")
 
@@ -100,7 +100,9 @@ def test_destination_is_never_used_as_source(strict: bool) -> None:
         source = stream.read()
     start = source.index("<INVACCTFROM>")
     end = source.index("</INVACCTFROM>") + len("</INVACCTFROM>")
-    (account,) = loads(source[:start] + source[end:], fail_fast=strict).accounts
+    (account,) = loads(
+        source[:start] + source[end:], strict=False, fail_fast=strict
+    ).accounts
     assert account.account_id is None
     assert isinstance(account.statement, InvestmentStatement)
     _, cash = account.statement.transactions
@@ -113,4 +115,4 @@ def test_destination_is_never_used_as_source(strict: bool) -> None:
 )
 def test_invalid_grouping_is_rejected(amount: str) -> None:
     with pytest.raises(ParseError, match="Amount"):
-        loads(bank(amount=amount))
+        loads(bank(amount=amount), strict=False)

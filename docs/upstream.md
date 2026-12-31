@@ -1,7 +1,7 @@
 # Upstream review
 
 The starting point is [jseutter/ofxparse at 25aa800](https://github.com/jseutter/ofxparse/commit/25aa80072be71da9f4ea0924ae1d1aaea2d5820c)
-(version 0.21). The MIT notice and upstream contributor list are preserved.
+(version 0.21). The original MIT notice is preserved in [LICENSE](../LICENSE).
 The merchant category table credits [greggles/mcc-codes](https://github.com/greggles/mcc-codes).
 The copied fixtures use placeholders for client and session cookies and user IDs.
 

@@ -1,5 +1,19 @@
 # Migrating from ofxparse or the initial ofxkit prototype
 
+The default reader, writer and editor now validate complete statement files.
+Pass `profile="qfx"` for complete statements with Intuit extensions.
+Use `profile="compatibility"` for old downloads that need repairs, fragments
+without an envelope, custom date formats or partial reports. Read and write
+options are independent. XML declarations now populate `report.headers`
+and XML input stays XML on export. See [standards support](standards.md).
+Existing `strict=False` calls select compatibility mode. Do not combine
+`strict` and `profile` in the same call.
+
+Bank amounts of `null` or `-null` previously became zero in compatibility
+mode. They now raise `ParseError`. With `profile="compatibility", fail_fast=False`
+the reader skips the transaction and reports `INVALID_TRANSACTION_AMOUNT`.
+Inspect `report.diagnostics` for duplicate IDs and other recovery issues.
+
 The public API changed before the first release. Use the top-level imports
 in [the examples](../README.md). There are no compatibility aliases.
 

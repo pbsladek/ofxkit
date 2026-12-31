@@ -28,27 +28,29 @@ class TestOfxWrite(TestCase):
         for a, b in zip(before.transactions, after.transactions, strict=True):
             self.assertEqual(a, b)
 
-    def test_reject_investments(self) -> None:
+    def test_write_investments(self) -> None:
         with open_file("fidelity.ofx") as f:
             ofx = load(f)
-        self.assertRaises(ValueError, dumps, ofx)
+        text = dumps(ofx)
+        self.assertIn("<INVSTMTRS>", text)
+        self.assertEqual(loads(text), ofx)
 
     def test_dump_path(self) -> None:
         with open_file("checking.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "checking.ofx"
-            dump(ofx, path, tabs=1)
+            dump(ofx, path, strict=False, tabs=1)
             self.assertIn(b"\r\n\t<OFX>", path.read_bytes())
-            self.assert_round_trip(ofx, loads(path.read_bytes()))
+            self.assert_round_trip(ofx, loads(path.read_bytes(), strict=False))
 
     def test_dump_text_stream(self) -> None:
         with open_file("checking.ofx") as f:
-            ofx = load(f)
+            ofx = load(f, strict=False)
         output_buffer = StringIO()
-        dump(ofx, output_buffer, tabs=1)
+        dump(ofx, output_buffer, strict=False, tabs=1)
         assert output_buffer.getvalue().startswith("OFXHEADER")
-        self.assert_round_trip(ofx, loads(output_buffer.getvalue()))
+        self.assert_round_trip(ofx, loads(output_buffer.getvalue(), strict=False))
 
 
 @pytest.mark.parametrize(
@@ -65,15 +67,26 @@ class TestOfxWrite(TestCase):
         "signon_success.ofx",
         "signon_success_no_message.ofx",
         "suncorp.ofx",
+        "synthetic/bank.qfx",
         "synthetic/card.qfx",
+        "synthetic/brokerage.ofx",
+        "account_listing_aggregation.ofx",
+        "fidelity-savings.ofx",
+        "fidelity.ofx",
+        "investment_401k.ofx",
+        "investment_medium.ofx",
+        "td_ameritrade.ofx",
+        "tiaacref.ofx",
+        "vanguard.ofx",
+        "vanguard401k.ofx",
         "synthetic/mixed.ofx",
     ],
 )
 def test_reviewed_reports_preserve_modeled_data(sample: str) -> None:
-    report = load(FIXTURES / sample)
+    report = load(FIXTURES / sample, strict=False)
     buffer = BytesIO()
-    dump(report, buffer)
-    parsed = load(buffer)
+    dump(report, buffer, strict=False)
+    parsed = load(buffer, strict=False)
     if not report.headers:
         assert parsed.headers["DATA"] == "OFXSGML"
         assert parsed.headers["VERSION"] == "102"

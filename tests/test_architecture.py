@@ -26,14 +26,14 @@ from .support import FIXTURES, bank
 
 
 def mixed() -> Report:
-    return loads((FIXTURES / "synthetic/mixed.ofx").read_bytes())
+    return loads((FIXTURES / "synthetic/mixed.ofx").read_bytes(), strict=False)
 
 
 def test_response_stays_with_bank_after_card_removal() -> None:
     report = mixed()
     report.accounts.pop()
     output = StringIO()
-    dump(report, output)
+    dump(report, output, strict=False)
     assert "DEMO-STMT" in output.getvalue()
     assert "DEMO-CCSTMT" not in output.getvalue()
 
@@ -44,7 +44,7 @@ def test_edit_currency() -> None:
     assert isinstance(statement, Statement)
     statement.currency = "EUR"
     output = StringIO()
-    dump(report, output)
+    dump(report, output, strict=False)
     assert "<CURDEF>EUR" in output.getvalue()
 
 
@@ -56,7 +56,7 @@ def test_investment_order_and_recovery() -> None:
         "<BUYMF><UNITS>bad</BUYMF><BUYMF><FITID>3</BUYMF>"
         "</INVTRANLIST></INVSTMTRS></OFX>"
     )
-    statement = loads(source, fail_fast=False).accounts[0].statement
+    statement = loads(source, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
     assert [t.id for t in statement.transactions] == ["1", "2", "3"]
     assert len(statement.discarded_entries) == 1
@@ -64,7 +64,7 @@ def test_investment_order_and_recovery() -> None:
 
 def test_missing_total_differs_from_zero() -> None:
     source = "<OFX><INVSTMTRS><BUYMF><UNITS>4</BUYMF><BUYMF><TOTAL>0</BUYMF></INVSTMTRS></OFX>"
-    statement = loads(source).accounts[0].statement
+    statement = loads(source, strict=False).accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
     a, b = statement.transactions
     assert isinstance(a, InvestmentTransaction) and isinstance(b, InvestmentTransaction)
@@ -75,12 +75,16 @@ def test_missing_total_differs_from_zero() -> None:
 def test_absent_fields() -> None:
     assert Statement().balance is None
     assert InvestmentStatement().available_cash is None
-    assert loads("<OFX/>").first_account is None
+    assert loads("<OFX/>", strict=False).first_account is None
 
 
 def test_diagnostic_excludes_document() -> None:
     statement = (
-        loads(bank("<MEMO>PRIVATE</MEMO>", amount="invalid"), fail_fast=False)
+        loads(
+            bank("<MEMO>PRIVATE</MEMO>", amount="invalid"),
+            strict=False,
+            fail_fast=False,
+        )
         .accounts[0]
         .statement
     )
@@ -100,33 +104,38 @@ def test_account_reordering_keeps_metadata() -> None:
         "DEMO-CCSTMT",
         "DEMO-STMT",
     ]
-    assert loads(dumps(report)).accounts == [card, bank_account]
+    assert loads(dumps(report, strict=False), strict=False).accounts == [
+        card,
+        bank_account,
+    ]
     report.accounts.clear()
     assert report.first_account is None
 
 
 def test_investment_response() -> None:
-    (account,) = load(FIXTURES / "synthetic/brokerage.ofx").accounts
+    (account,) = load(FIXTURES / "synthetic/brokerage.ofx", strict=False).accounts
     assert account.response.transaction_id == "DEMO-INVSTMT"
     assert account.response.status == Status(code=0, severity="INFO")
     assert account.broker_id == "TEST"
 
 
 def test_error_only_responses_stay_separate() -> None:
-    report = load(FIXTURES / "error_message.ofx")
+    report = load(FIXTURES / "error_message.ofx", strict=False)
     assert report.first_account is None
     (error,) = report.unmatched_responses
     assert error.kind is AccountType.BANK
     assert error.status and not error.status.success
-    assert loads(dumps(report)).unmatched_responses == [error]
+    assert loads(dumps(report, strict=False), strict=False).unmatched_responses == [
+        error
+    ]
     report.accounts.extend(mixed().accounts)
-    result = loads(dumps(report))
+    result = loads(dumps(report, strict=False), strict=False)
     assert result.unmatched_responses == [error]
     assert result.accounts == report.accounts
 
 
 def test_duplicate_security_ids_are_preserved() -> None:
-    report = load(FIXTURES / "vanguard.ofx")
+    report = load(FIXTURES / "vanguard.ofx", strict=False)
     identifier = SecurityId(value="012345678", type="CUSIP")
     assert [sec.ticker for sec in report.find_securities(identifier)] == [
         "VFINX",
@@ -139,7 +148,8 @@ def test_duplicate_security_ids_are_preserved() -> None:
 
 def test_missing_security_metadata() -> None:
     report = loads(
-        "<OFX><SECLIST><SECINFO><SECNAME>Unknown</SECNAME></SECINFO></SECLIST></OFX>"
+        "<OFX><SECLIST><SECINFO><SECNAME>Unknown</SECNAME></SECINFO></SECLIST></OFX>",
+        strict=False,
     )
     assert report.securities == []
 
@@ -150,7 +160,8 @@ def test_investment_position_order() -> None:
             "<OFX><INVSTMTRS><INVPOSLIST>"
             "<POSSTOCK><UNITS>3</POSSTOCK><POSMF><UNITS>0</POSMF>"
             "<POSSTOCK><UNITPRICE>4</POSSTOCK>"
-            "</INVPOSLIST></INVSTMTRS></OFX>"
+            "</INVPOSLIST></INVSTMTRS></OFX>",
+            strict=False,
         )
         .accounts[0]
         .statement
@@ -162,7 +173,8 @@ def test_investment_position_order() -> None:
 
 def test_unknown_account_info_does_not_create_a_statement() -> None:
     report = loads(
-        "<OFX><ACCTINFORS><ACCTINFO><DESC>Unknown</DESC></ACCTINFO></ACCTINFORS></OFX>"
+        "<OFX><ACCTINFORS><ACCTINFO><DESC>Unknown</DESC></ACCTINFO></ACCTINFORS></OFX>",
+        strict=False,
     )
     assert report.accounts == []
 
@@ -180,7 +192,7 @@ def test_frozen_values_and_editable_records() -> None:
     pytest.raises(FrozenInstanceError, setattr, status, "code", 1)
     pytest.raises(AttributeError, setattr, entry, "amout", Decimal("9.75"))
     entry.amount = Decimal("9.75")
-    assert loads(dumps(report)).accounts == report.accounts
+    assert loads(dumps(report, strict=False), strict=False).accounts == report.accounts
 
 
 def test_transaction_signature() -> None:
@@ -196,7 +208,7 @@ def test_diagnostics_do_not_retain_source_values() -> None:
     source = bank(date="PRIVATE-DATE").replace(
         "<BANKTRANLIST>", "<BANKTRANLIST><DTSTART>PRIVATE-START</DTSTART>"
     )
-    statement = loads(source, fail_fast=False).accounts[0].statement
+    statement = loads(source, strict=False, fail_fast=False).accounts[0].statement
     assert isinstance(statement, Statement)
     assert statement.warnings == ["Invalid dtstart"]
     assert statement.discarded_entries == [
@@ -205,19 +217,21 @@ def test_diagnostics_do_not_retain_source_values() -> None:
 
 
 def test_io_paths_and_streams(tmp_path: Path) -> None:
-    report = load(str(FIXTURES / "checking.ofx"))
+    report = load(str(FIXTURES / "checking.ofx"), strict=False)
     buffer = BytesIO()
-    dump(report, buffer)
+    dump(report, buffer, strict=False)
     buffer.seek(3)
-    assert load(buffer) == report
+    assert load(buffer, strict=False) == report
     assert buffer.tell() == 3
     path = tmp_path / "written.ofx"
-    dump(report, str(path))
+    dump(report, str(path), strict=False)
     assert path.read_bytes() == buffer.getvalue()
-    assert load(path) == report
+    assert load(path, strict=False) == report
 
 
 def test_signon_without_institution() -> None:
-    report = loads("<OFX><SONRS><STATUS><CODE>0</CODE></STATUS></SONRS></OFX>")
+    report = loads(
+        "<OFX><SONRS><STATUS><CODE>0</CODE></STATUS></SONRS></OFX>", strict=False
+    )
     assert report.signon is not None
-    assert loads(dumps(report)).signon == report.signon
+    assert loads(dumps(report, strict=False), strict=False).signon == report.signon

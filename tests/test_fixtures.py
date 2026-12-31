@@ -9,7 +9,7 @@ from .support import MAX_BYTES, MAX_DEPTH, check_fixtures, open_file, validate_s
 
 def test_empty_document() -> None:
     with open_file("bank_small.ofx") as stream:
-        report = load(stream)
+        report = load(stream, strict=False)
     assert report.accounts == []
     assert report.signon is None
 
@@ -25,7 +25,7 @@ def test_multiple_blank_statements() -> None:
 
 def test_investment_medium() -> None:
     with open_file("investment_medium.ofx") as stream:
-        statement = load(stream).accounts[0].statement
+        statement = load(stream, strict=False).accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
     assert statement.positions == []
     assert [t.transaction_type for t in statement.transactions] == [
