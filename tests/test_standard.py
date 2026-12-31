@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -6,11 +7,14 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from ofxkit import (
-    AccountType,
+    AccountKind,
+    BankAccount,
+    BankStatement,
     InvestmentStatement,
     InvestmentTransaction,
     ParseError,
-    Statement,
+    SerializationError,
+    ValidationError,
     dump,
     dumps,
     load,
@@ -66,12 +70,16 @@ def test_statement_versions(version: str, tmp_path: Path) -> None:
     assert report.headers["VERSION"] == version
     assert report.headers["NEWFILEUID"] is None
     account, card = report.accounts
-    assert account.account_key == "K" and card.kind == AccountType.CREDIT_CARD
+    assert isinstance(account, BankAccount)
+    assert account.account_key == "K" and card.kind == AccountKind.CREDIT_CARD
     statement = account.statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     (entry,) = statement.transactions
     assert entry.amount == Decimal("-1.25")
-    assert entry.posted_date is not None and entry.posted_date.hour == 17
+    assert (
+        isinstance(entry.posted_date, datetime)
+        and entry.posted_date.astimezone(UTC).hour == 17
+    )
     buffer = BytesIO()
     dump(report, buffer)
     text = buffer.getvalue().decode()
@@ -81,11 +89,11 @@ def test_statement_versions(version: str, tmp_path: Path) -> None:
     else:
         assert text.startswith(header + "<OFX>") and "</NAME>" not in text
     assert load(buffer) == report
-    editor = Editor(source)
-    editor["stmttrn"][0].name = "Café & Tea"
+    editor = Editor.loads(source)
+    editor.findall("stmttrn")[0].set_text("name", "Café & Tea")
     path = tmp_path / "edited.ofx"
-    editor.write(path)
-    assert Editor(path)["name"][0].data == "Café & Tea"
+    editor.save(path)
+    assert Editor.load(path).findall("name")[0].text == "Café & Tea"
     assert load(path).headers == report.headers
 
 
@@ -113,7 +121,7 @@ def test_statement_versions(version: str, tmp_path: Path) -> None:
 )
 def test_invalid_envelope(header: str) -> None:
     with pytest.raises(ParseError):
-        loads(header + BODY, fail_fast=False)
+        loads(header + BODY)
 
 
 @pytest.mark.parametrize(
@@ -161,19 +169,19 @@ def test_invalid_xml_statement(old: str, new: str) -> None:
     source = XML.replace(old, new, 1)
     assert source != XML
     with pytest.raises(ParseError):
-        loads(source, fail_fast=False)
+        loads(source)
     with pytest.raises(ParseError):
-        Editor(source)
+        Editor.loads(source)
 
 
 def test_compatibility_is_explicit() -> None:
     sample = FIXTURES / "anzcc.ofx"
     with pytest.raises(ParseError):
         load(sample)
-    assert load(sample, strict=False).accounts
+    assert load(sample, mode="compatible").accounts
     with pytest.raises(ParseError):
-        dumps(loads("<OFX/>", strict=False))
-    assert loads("<OFX/>", strict=False).accounts == []
+        dumps(loads("<OFX/>", mode="compatible"))
+    assert loads("<OFX/>", mode="compatible").accounts == []
 
 
 def test_legacy_mixed_end_tags_and_unknown_extension() -> None:
@@ -181,6 +189,14 @@ def test_legacy_mixed_end_tags_and_unknown_extension() -> None:
         "<NAME>", "<PRIVATE><NAME>Ignore</NAME></PRIVATE><NAME>", 1
     )
     assert loads(source) == loads(SGML + BODY)
+
+
+def test_legacy_extensions_are_excluded_from_cross_field_checks() -> None:
+    newer = "<LOANPMTINFO><PRINAMT>invalid</PRINAMT></LOANPMTINFO>"
+    body = BODY.replace("<NAME>", newer + "<NAME>", 1)
+    assert loads(SGML + body) == loads(SGML + BODY)
+    with pytest.raises(ParseError):
+        loads(DECL + PI + body)
 
 
 @pytest.mark.parametrize("action", ["DELETE", "REPLACE"])
@@ -195,9 +211,9 @@ def test_corrections(action: str) -> None:
         ).replace("</NAME>", "</NAME><EXTDNAME>Extended</EXTDNAME>")
     )
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     (entry,) = statement.transactions
-    assert (entry.correct_fitid, entry.correct_action) == ("old", action)
+    assert (entry.correction_fitid, entry.correct_action) == ("old", action)
     assert (entry.server_id, entry.payee_id, entry.extended_name) == (
         "server",
         "01",
@@ -209,32 +225,41 @@ def test_corrections(action: str) -> None:
 def test_strict_output_order_and_exact_decimal() -> None:
     report = loads(XML)
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     statement.transactions[0].amount = Decimal("1E-8")
     report.accounts.reverse()
     text = dumps(report)
     assert "<TRNAMT>0.00000001</TRNAMT>" in text
     assert text.index("<BANKMSGSRSV1>") < text.index("<CREDITCARDMSGSRSV1>")
-    assert report.accounts[0].kind == AccountType.CREDIT_CARD
+    assert report.accounts[0].kind == AccountKind.CREDIT_CARD
 
 
 def test_writer_validates_before_replacing(tmp_path: Path) -> None:
     report = loads(XML)
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     target = tmp_path / "existing.ofx"
     target.write_text("keep")
-    for value in (Decimal("1E+999999"), Decimal("1E-31"), Decimal("1E-999999")):
+    statement.balance = Decimal("1E-31")
+    assert ET.fromstring(dumps(report)).findtext(".//BALAMT") == "." + "0" * 30 + "1"
+    for value in (
+        Decimal("1E+999999"),
+        Decimal("-1E-31"),
+        Decimal("1E-32"),
+        Decimal("1E-999999"),
+    ):
         statement.balance = value
-        with pytest.raises(ValueError):
-            dump(report, target)
+        with pytest.raises(SerializationError, match="Out-of-range BALAMT"):
+            dump(report, target, overwrite=True)
+        assert target.read_text() == "keep"
     statement.balance = None
-    with pytest.raises(ParseError):
-        dump(report, target)
-    editor = Editor(XML)
-    del editor["stmtrs"][0].ledgerbal
-    with pytest.raises(ParseError):
-        editor.write(target)
+    with pytest.raises(ValidationError, match="STMTRS"):
+        dump(report, target, overwrite=True)
+    assert target.read_text() == "keep"
+    editor = Editor.loads(XML)
+    editor.findall("stmtrs")[0].remove(editor.findall("ledgerbal")[0])
+    with pytest.raises(ValidationError, match="STMTRS"):
+        editor.save(target, overwrite=True)
     assert target.read_text() == "keep"
 
 
@@ -242,7 +267,7 @@ def test_brokerage_is_checked() -> None:
     with pytest.raises(ParseError):
         loads(XML.replace(ENTRY, "<BUYMF/>"))
     report = load(FIXTURES / "fidelity.ofx")
-    assert report.accounts[0].kind == AccountType.INVESTMENT
+    assert report.accounts[0].kind == AccountKind.INVESTMENT
 
 
 PENDING = (
@@ -259,10 +284,10 @@ def test_pending_transactions_are_separate() -> None:
     report = loads(source)
     for account in report.accounts:
         statement = account.statement
-        assert isinstance(statement, Statement)
+        assert isinstance(statement, BankStatement)
         assert len(statement.transactions) == 1
         (pending,) = statement.pending_transactions
-        assert pending.transaction_type == "hold" and pending.amount == Decimal("9.25")
+        assert pending.type == "hold" and pending.amount == Decimal("9.25")
         assert pending.expiration_date and pending.expiration_date.day == 4
         assert pending.original_currency and pending.original_currency.symbol == "EUR"
     assert loads(dumps(report)) == report
@@ -273,7 +298,7 @@ def test_pending_transactions_are_separate() -> None:
     with pytest.raises(ParseError):
         loads(source.replace('VERSION="230"', 'VERSION="211"'))
     with pytest.raises(ParseError, match="pending"):
-        loads(source.replace("<NAME>Shop</NAME>", ""), strict=False)
+        loads(source.replace("<NAME>Shop</NAME>", ""), mode="compatible")
 
 
 def test_loan_breakdown_and_escrow_total() -> None:
@@ -296,20 +321,25 @@ def test_loan_breakdown_and_escrow_total() -> None:
 def test_actual_leap_second_in_local_time() -> None:
     data = XML.replace("20260402123456.123[-5:EST]", "20161231185960.123[-5:EST]")
     statement = loads(data).accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     posted = statement.transactions[0].posted_date
-    assert posted and posted.isoformat() == "2017-01-01T00:00:00.123000"
+    assert (
+        isinstance(posted, datetime)
+        and posted.astimezone(UTC).isoformat() == "2017-01-01T00:00:00.123000+00:00"
+    )
     with pytest.raises(ParseError):
         loads(data.replace("185960", "175960"))
 
 
 def test_invalid_date_precision_and_custom_formats() -> None:
-    with pytest.raises(ValueError, match="strict=False"):
-        loads(XML, custom_date_format="%d%m%Y")
+    with pytest.raises(ValueError, match="compatible"):
+        loads(XML, date_format="%d%m%Y")
     report = loads(XML)
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement) and statement.end_date
-    statement.end_date = statement.end_date.replace(microsecond=1)
+    assert isinstance(statement, BankStatement) and statement.end_date
+    statement.end_date = datetime.combine(
+        statement.end_date, datetime.min.time()
+    ).replace(microsecond=1)
     with pytest.raises(ValueError, match="millisecond"):
         dumps(report)
 
@@ -353,24 +383,24 @@ def test_xml_byte_encoding_and_markup() -> None:
 def test_strict_output_is_compatible_with_tolerant_reader() -> None:
     report = loads(XML)
     text = dumps(report)
-    assert loads(text, strict=False) == report
-    assert Editor(text, strict=False)["name"][0].data == "A & B"
-    assert str(Editor(text)["name"][0]) == "<NAME>A &amp; B"
+    assert loads(text, mode="compatible") == report
+    assert Editor.loads(text, mode="compatible").findall("name")[0].text == "A & B"
+    assert "<NAME>A &amp; B" in Editor.loads(text).dumps()
     for key, value in [("DATA", "OFXSGML"), ("NEWFILEUID", 'bad"key')]:
         report = loads(XML)
         report.headers[key] = value
         with pytest.raises(ValueError):
-            dumps(report, strict=False)
+            dumps(report, mode="compatible")
 
 
 def test_invalid_correction_and_missing_amount_in_compatibility_mode() -> None:
     with pytest.raises(ParseError, match="correction"):
         loads(
             XML.replace("<FITID>", "<CORRECTACTION>DELETE</CORRECTACTION><FITID>"),
-            strict=False,
+            mode="compatible",
         )
     with pytest.raises(ParseError, match="Amount"):
-        loads(XML.replace("<TRNAMT>-1,25</TRNAMT>", ""), strict=False)
+        loads(XML.replace("<TRNAMT>-1,25</TRNAMT>", ""), mode="compatible")
 
 
 def test_empty_security_response() -> None:
@@ -401,7 +431,7 @@ def test_header_size_and_missing_root() -> None:
     with pytest.raises(ParseError, match="header size"):
         loads("A" * 65537 + "<OFX/>")
     with pytest.raises(ParseError, match="root"):
-        loads("", strict=False)
+        loads("", mode="compatible")
 
 
 def test_sgml_space_escape_and_literal_cdata() -> None:
@@ -410,7 +440,7 @@ def test_sgml_space_escape_and_literal_cdata() -> None:
         .accounts[0]
         .statement
     )
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     assert statement.transactions[0].payee == "A\xa0B&nbsp;"
 
 
@@ -450,12 +480,12 @@ def test_investment_reversal() -> None:
 def test_editor_rejects_unmodeled_sgml_extensions_before_editing() -> None:
     source = SGML + BODY.replace("<NAME>", "<EXTRA>private</EXTRA><NAME>", 1)
     with pytest.raises(ParseError):
-        Editor(source)
-    assert Editor(source, strict=False)["extra"][0].data == "private"
+        Editor.loads(source)
+    assert Editor.loads(source, mode="compatible").findall("extra")[0].text == "private"
 
 
 def test_rules_cover_reachable_fields_for_each_version() -> None:
-    from ofxkit.parser import standard
+    from ofxkit._validation import rules as standard
 
     for version in ("102", "103", "160", "203", "211", "220", "230"):
         seen: set[str] = set()

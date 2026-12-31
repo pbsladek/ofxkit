@@ -6,22 +6,24 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from ofxkit import (
-    Account,
-    AccountType,
-    BrokerageBalance,
+    AccountKind,
+    BankTransaction,
+    InvestmentAccount,
     InvestmentStatement,
     InvestmentTransaction,
     ParseError,
-    Position,
     Report,
+    dumps,
+    load,
+    loads,
+)
+from ofxkit.models import (
+    BrokerageBalance,
+    Position,
     Response,
     Security,
     SecurityId,
     Status,
-    Transaction,
-    dumps,
-    load,
-    loads,
 )
 
 from .support import FIXTURES
@@ -55,8 +57,7 @@ def portfolio(version: str) -> Report:
         ],
     )
     report.accounts.append(
-        Account(
-            kind=AccountType.INVESTMENT,
+        InvestmentAccount(
             statement=statement,
             broker_id="DEMO",
             account_id="001",
@@ -66,7 +67,7 @@ def portfolio(version: str) -> Report:
         )
     )
     base = InvestmentTransaction(
-        transaction_type="buyother",
+        type="buyother",
         security_id=FUND,
         trade_date=DAY,
         settlement_date=DAY,
@@ -77,12 +78,12 @@ def portfolio(version: str) -> Report:
         units=ONE,
         unit_price=ONE,
     )
-    sale = replace(base, transaction_type="sellother", units=-ONE, total=ONE)
+    sale = replace(base, type="sellother", units=-ONE, total=ONE)
     plain = replace(base, units=None, unit_price=None)
     cash = replace(plain, security_id=None, sub_account_security=None)
     journal = replace(
         cash,
-        transaction_type="jrnlfund",
+        type="jrnlfund",
         sub_account_fund=None,
         sub_account_from="CASH",
         sub_account_to="MARGIN",
@@ -92,51 +93,47 @@ def portfolio(version: str) -> Report:
         sale,
         replace(
             base,
-            transaction_type="buystock",
+            type="buystock",
             buy_type="BUY",
             commission=Decimal(0),
             fees=Decimal(0),
         ),
-        replace(base, transaction_type="buymf", buy_type="BUY"),
+        replace(base, type="buymf", buy_type="BUY"),
         replace(
             base,
-            transaction_type="buyopt",
+            type="buyopt",
             option_buy_type="BUYTOOPEN",
             shares_per_contract=100,
         ),
-        replace(base, transaction_type="buydebt"),
-        replace(sale, transaction_type="sellstock", sell_type="SELL"),
-        replace(sale, transaction_type="sellmf", sell_type="SELL"),
+        replace(base, type="buydebt"),
+        replace(sale, type="sellstock", sell_type="SELL"),
+        replace(sale, type="sellmf", sell_type="SELL"),
         replace(
             sale,
-            transaction_type="sellopt",
+            type="sellopt",
             option_sell_type="SELLTOCLOSE",
             shares_per_contract=100,
         ),
-        replace(sale, transaction_type="selldebt", sell_reason="SELL"),
+        replace(sale, type="selldebt", sell_reason="SELL"),
         replace(
             plain,
-            transaction_type="closureopt",
+            type="closureopt",
             option_action="EXPIRE",
             units=ONE,
             shares_per_contract=100,
             total=None,
             sub_account_fund=None,
         ),
-        replace(plain, transaction_type="income", income_type="DIV", total=ONE),
-        replace(plain, transaction_type="invexpense"),
+        replace(plain, type="income", income_type="DIV", total=ONE),
+        replace(plain, type="invexpense"),
         journal,
-        replace(
-            journal, transaction_type="jrnlsec", security_id=FUND, units=ONE, total=None
-        ),
-        replace(cash, transaction_type="margininterest"),
-        replace(
-            base, transaction_type="reinvest", income_type="DIV", sub_account_fund=None
-        ),
-        replace(plain, transaction_type="retofcap", total=ONE),
+        replace(journal, type="jrnlsec", security_id=FUND, units=ONE, total=None),
+        replace(cash, type="margininterest"),
+        replace(base, type="reinvest", income_type="DIV", sub_account_fund=None),
+        replace(plain, type="retofcap", total=ONE),
         replace(
             plain,
-            transaction_type="split",
+            type="split",
             total=None,
             old_units=ONE,
             new_units=ONE * 2,
@@ -145,7 +142,7 @@ def portfolio(version: str) -> Report:
         ),
         replace(
             plain,
-            transaction_type="transfer",
+            type="transfer",
             total=None,
             units=ONE,
             transfer_action="IN",
@@ -154,16 +151,16 @@ def portfolio(version: str) -> Report:
         ),
     ]
     for index, entry in enumerate(trades):
-        entry.id = f"{index:04}"
+        entry.fitid = f"{index:04}"
         statement.transactions.append(entry)
     if version not in ("102", "103"):
         base.reversal_fitid = "previous"
     statement.transactions.append(
-        Transaction(
-            id="CASH",
+        BankTransaction(
+            fitid="CASH",
             amount=ONE,
             posted_date=DAY,
-            transaction_type="credit",
+            type="credit",
             sub_account_fund="CASH",
             payee="Cash & Carry",
         )
@@ -283,11 +280,11 @@ def test_invalid_financial_fields() -> None:
     first.unit_price = ONE
     statement.positions[0].security_type = "posfake"
     with pytest.raises(ValueError, match="position"):
-        dumps(report, strict=False)
+        dumps(report, mode="compatible")
     statement.positions.clear()
     report.securities[0] = replace(report.securities[0], security_type="invalid")
     with pytest.raises(ValueError, match="security"):
-        dumps(report, strict=False)
+        dumps(report, mode="compatible")
 
 
 def test_positions_only_and_unmatched_brokerage_response() -> None:
@@ -305,7 +302,7 @@ def test_positions_only_and_unmatched_brokerage_response() -> None:
     response.remove(statement)
     source = DECL + PI + ET.tostring(root, encoding="unicode")
     unmatched = loads(source)
-    assert unmatched.unmatched_responses[0].kind == AccountType.INVESTMENT
+    assert unmatched.unmatched_responses[0].kind == AccountKind.INVESTMENT
     assert loads(dumps(unmatched)) == unmatched
 
 
@@ -318,19 +315,21 @@ def test_compatibility_unwrapped_cash_and_security_and_recovery() -> None:
         "</INVTRANLIST></INVSTMTRS>"
         "<SECLIST><SECINFO><UNIQUEID>DEMO</UNIQUEID></SECINFO></SECLIST></OFX>"
     )
-    report = loads(source, strict=False, fail_fast=False)
+    report = loads(source, mode="recover")
     statement = report.accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
-    assert [e.tag for e in statement.discarded_entries] == ["invbanktran", "buyopt"]
-    data = dumps(report, strict=False)
+    assert [
+        e.tag for e in [d for d in report.diagnostics if d.action == "discarded"]
+    ] == ["invbanktran", "buyopt"]
+    data = dumps(report, mode="compatible", allow_data_loss=True)
     assert "error" not in data and data.count("<INVBANKTRAN>") == 1
     assert len(report.securities) == 1
-    assert loads(data, strict=False).securities == report.securities
+    assert loads(data, mode="compatible").securities == report.securities
 
 
 def test_unrelated_nested_account_is_never_the_brokerage_source() -> None:
     report = loads(
         "<OFX><INVSTMTRS><INVTRANLIST><TRANSFER><INVACCTFROM><ACCTID>OTHER</ACCTID></INVACCTFROM></TRANSFER></INVTRANLIST></INVSTMTRS></OFX>",
-        strict=False,
+        mode="compatible",
     )
     assert report.accounts[0].account_id is None

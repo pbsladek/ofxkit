@@ -1,9 +1,16 @@
 # Writing and editing
 
 Use `ofxkit.dumps(report)` for a Unicode string or `ofxkit.dump(report, destination)`
-for a path or writable stream. Both accept `profile` and `tabs`. The default
-profile validates the completed OFX document before writing. The import
-profile applies only to the read.
+for a path or writable binary stream. `ofxkit.dump_bytes(report)` returns bytes
+in the statement's encoding. Each export defaults to strict OFX validation,
+independently of the options used to read the file.
+
+If recovery skipped entries, exports raise `SerializationError` with code
+`INCOMPLETE_REPORT`. Check `report.diagnostics` and reconcile your totals.
+Only then use `allow_data_loss=True` to export the remaining entries.
+This flag leaves document validation enabled. To replace an existing file,
+pass `overwrite=True`. Both safeguards require boolean values. Passing
+a string such as `"false"` raises `TypeError`.
 
 ## Editing a transaction
 
@@ -15,7 +22,7 @@ import ofxkit
 
 report = ofxkit.load("tests/fixtures/bank_medium.ofx")
 statement = report.accounts[0].statement
-assert isinstance(statement, ofxkit.Statement)
+assert isinstance(statement, ofxkit.BankStatement)
 statement.transactions[0].memo = "Reviewed"
 
 text = ofxkit.dumps(report)
@@ -23,7 +30,10 @@ saved = ofxkit.loads(text)
 assert saved == report
 ```
 
-Use `dataclasses.replace` to copy a record with selected changes.
+Use `copy.replace(entry, memo="Reviewed")` for a shallow copy that preserves
+unmodeled fields. Assign the copy back to the list to replace the entry.
+`dataclasses.replace()` copies public dataclass fields and can lose retained
+markup. Lists and nested objects are shared by shallow copies.
 Constructing a new record starts with only the fields you supply. A new
 account needs a matching statement. An imported account listing can be
 written back without a statement.
@@ -49,7 +59,8 @@ assert ofxkit.loads(ofxkit.dumps(report)) == report
 
 ## Writing QFX
 
-Pass `profile="qfx"` to the writer. ofxkit requires a nonempty sign-on
+The writer remembers an explicit QFX import. For a new report, pass
+`format="qfx"` to the writer. ofxkit requires a nonempty sign-on
 `INTU.BID` and never derives it from `FID`. The optional `INTU.USERID` and
 other supported Intuit fields stay with the records that contain them.
 Successful export does not guarantee acceptance by Quicken.
@@ -57,9 +68,9 @@ Successful export does not guarantee acceptance by Quicken.
 ```python
 import ofxkit
 
-report = ofxkit.load("tests/fixtures/synthetic/bank.qfx", profile="qfx")
-text = ofxkit.dumps(report, profile="qfx")
-saved = ofxkit.loads(text, profile="qfx")
+report = ofxkit.load("tests/fixtures/synthetic/bank.qfx", format="qfx")
+text = ofxkit.dumps(report)
+saved = ofxkit.loads(text, format="qfx")
 assert saved.qfx == report.qfx
 ```
 
@@ -68,36 +79,54 @@ Use the editor for changes to individual vendor tags.
 
 ## Editing tags
 
-`Editor` keeps a single profile for reading and writing. Use
-`document["stmttrn"]` to find all matching descendants. The `nodes`
-property groups direct children by name. Reading a missing child as an
-attribute creates it, so use `nodes.get()` for inspection.
+The editor holds a single live XML tree. Use `find(name)` for the first
+matching descendant or `findall(name)` for all matches. `get_text(name)`
+and `set_text(name, value)` operate on direct children. A missing lookup
+returns `None` and leaves the document unchanged.
 
 ```python
 from ofxkit.editor import Editor
 
-document = Editor("tests/fixtures/synthetic/bank.qfx", profile="qfx")
-document["stmttrn"][0].memo = "Reviewed"
-text = str(document)
+document = Editor.load("tests/fixtures/synthetic/bank.qfx", format="qfx")
+entry = document.find("STMTTRN")
+assert entry is not None
+entry.set_text("MEMO", "Reviewed")
+assert document.validate().valid
+text = document.dumps()
 ```
 
-Assign tag attributes or use `add_tag` and `del_tag`. The editor preserves
-interleaved tags and rejects mixed text and child elements. To edit the
-underlying ElementTree instead, change `document.xml` and call
-`document.reload_xml()` to rebuild the tag tree. Reloading replaces edits
-made through tag attributes. Use `document.write("edited.qfx")` to save.
+`add(name, value)` and `set_text(name, value)` insert new recognized fields
+in schema order when the version is known. Unknown fields are appended.
+Existing children keep their order. `set_text` rejects ambiguous or nested
+fields. Changes to `document.xml` take effect immediately.
+
+| Method | Result |
+| --- | --- |
+| `require(name)` | One direct child. Raises `StructureError` if missing or repeated. |
+| `get_decimal(name)`, `get_datetime(name)` | A `Decimal`, `date`, or `datetime`. A missing child returns `None`. |
+| `set_decimal(name, value)`, `set_datetime(name, value)` | Format and write one scalar field. |
+| `remove_field(name)` | Remove a unique direct child if present. |
+| `remove(child)` | Remove a specific child, including one of several repeated entries. |
+
+`document.dump_bytes()` returns the encoded document.
+
+`document.validate()` checks strict export even after a compatible read.
+`document.save(path)` uses the editor's format and mode. The editor never
+performs entry recovery.
 
 ## Output and validation
 
 - `report.headers` selects SGML or XML and the data version. Empty headers
   default to OFX 1.0.2. XML output uses UTF-8. Paths and binary streams
-  use the document encoding. Text streams control their own encoding and
-  newline translation. Set `tabs=1` for one extra level of indentation.
-- The model writer converts timezone-aware dates to UTC. Strict profiles
+  use the document encoding. Use `dumps()` for text. Set `tabs=1` for
+  one extra level of indentation.
+- The writer retains day-only dates, unchanged timestamp precision and
+  explicit offsets. For edited timestamps it writes the numeric offset
+  in hours. Strict exports
   reject blank transaction IDs, non-finite amounts and unsupported
-  precision. Use `profile="compatibility"` on export only when the output
+  precision. Use `mode="compatible"` on export only when the output
   can omit strict document validation.
-- `dump` and `Editor.write` replace an existing file atomically using a
+- With `overwrite=True`, `dump` and `Editor.save` replace a file atomically using a
   private temporary file in the destination directory. On POSIX the new
   file is accessible only to its owner. Symbolic links and special files
   are refused. Streams may contain partial data after a write error.

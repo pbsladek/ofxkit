@@ -1,46 +1,67 @@
 import os
-import xml.etree.ElementTree as ET
 from collections.abc import Buffer
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO, StringIO
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
-from ofxkit import (
-    InvalidStructureError,
-    ParseError,
-    Report,
-    Statement,
-    dump,
-    dumps,
-    load,
-    loads,
+from ofxkit import BankStatement, ParseError, dump, dumps, load, loads
+from ofxkit._codec import reader
+from ofxkit.editor import Editor, Element
+from ofxkit.exceptions import (
+    EncodingError,
+    ResourceLimitError,
+    SerializationError,
+    StructureError,
+    UnsupportedVersionError,
+    ValidationError,
 )
-from ofxkit.editor import Editor, TagNode
-from ofxkit.parser import reader
 
 from .support import FIXTURES, bank
+from .test_standard import BODY, SGML, XML
 
 
 @pytest.mark.parametrize(
-    "source",
+    "source,reason",
     [
-        "<!DOCTYPE OFX><OFX/>",
-        "<!ENTITY sample 'test'><OFX/>",
-        "<OFX>\0</OFX>",
-        "<OFX>" + "<ITEM>" * 70 + "</ITEM>" * 70 + "</OFX>",
-        "<OFX/><OFX/>",
+        (XML.replace("<OFX>", "<!DOCTYPE OFX><OFX>"), "declaration"),
+        (XML.replace("<OFX>", "<!ENTITY sample 'test'><OFX>"), "declaration"),
+        (XML.replace("A &amp; B", "A\0B"), "Invalid character"),
+        (XML + "<OFX/>", "markup|root|tree"),
     ],
+    ids=["doctype", "entity", "null", "second-root"],
 )
-@pytest.mark.parametrize("strict", [True, False])
-def test_document_checks(source: str, strict: bool) -> None:
-    for data in (source, source.encode("utf-16")):
-        with pytest.raises(ParseError):
-            loads(data, strict=strict, fail_fast=False)
-        with pytest.raises(ParseError):
-            Editor(data, strict=strict)
+@pytest.mark.parametrize("binary", [False, True], ids=["text", "utf16"])
+def test_document_checks(source: str, reason: str, binary: bool) -> None:
+    def encode(text: str) -> bytes | str:
+        return text.replace("UTF-8", "UTF-16").encode("utf-16") if binary else text
+
+    for mode in ("strict", "compatible", "recover"):
+        assert len(loads(encode(XML), mode=mode).accounts) == 2
+        with pytest.raises(StructureError, match=reason):
+            loads(encode(source), mode=mode)
+    for editor_mode in ("strict", "compatible"):
+        assert len(Editor.loads(encode(XML), mode=editor_mode).findall("STMTTRN")) == 2
+        with pytest.raises(StructureError, match=reason):
+            Editor.loads(encode(source), mode=editor_mode)
+
+
+@pytest.mark.parametrize("binary", [False, True], ids=["text", "utf16"])
+def test_depth_limit_rejects_balanced_overdeep_documents(binary: bool) -> None:
+    depth = reader.MAX_DEPTH + 1
+    source = XML.replace("<NAME>", "<ITEM>" * depth + "<NAME>", 1).replace(
+        "</NAME>", "</NAME>" + "</ITEM>" * depth, 1
+    )
+    data = source.replace("UTF-8", "UTF-16").encode("utf-16") if binary else source
+    for mode in ("strict", "compatible", "recover"):
+        with pytest.raises(ResourceLimitError, match="depth"):
+            loads(data, mode=mode)
+    for editor_mode in ("strict", "compatible"):
+        with pytest.raises(ResourceLimitError, match="depth"):
+            Editor.loads(data, mode=editor_mode)
 
 
 @pytest.mark.parametrize(
@@ -54,7 +75,7 @@ def test_document_checks(source: str, strict: bool) -> None:
 def test_non_statement_encoding(header: str) -> None:
     for data in (header + "<OFX/>", (header + "<OFX/>").encode()):
         with pytest.raises(ParseError, match="encoding"):
-            loads(data, strict=False)
+            loads(data, mode="compatible")
 
 
 def test_decode_error_is_redacted() -> None:
@@ -76,15 +97,25 @@ def test_bounded_reads_restore_position(
     path = tmp_path / "statement.ofx"
     path.write_bytes(data)
     with pytest.raises(ParseError, match="size"):
-        Editor(path)
+        Editor.load(path)
     with pytest.raises(ParseError, match="size"):
         loads(data.decode())
+
+    class ShortReads(BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            assert size is not None and size > 0
+            return super().read(min(size, 7))
+
+    short = ShortReads(data)
+    with pytest.raises(ParseError, match="size"):
+        load(short)
+    assert short.tell() == 0
 
 
 def test_element_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reader, "MAX_ELEMENTS", 3)
     with pytest.raises(ParseError, match="elements"):
-        loads("<OFX><A/><B/><C/></OFX>", strict=False)
+        loads("<OFX><A/><B/><C/></OFX>", mode="compatible")
 
 
 @pytest.mark.parametrize(
@@ -99,72 +130,111 @@ def test_element_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 )
 @pytest.mark.parametrize("strict", [True, False])
 def test_reject_invalid_output_headers(name: str, value: str, strict: bool) -> None:
-    with pytest.raises(ValueError):
-        dumps(Report(headers={name: value}), strict=strict)
-    editor = Editor(strict=strict)
+    valid = SGML + BODY
+    report = loads(valid)
+    mode: Literal["strict", "compatible"] = "strict" if strict else "compatible"
+    editor = Editor.loads(valid, mode=mode)
+    assert loads(dumps(report, mode=mode)) == report
+    assert editor.validate().valid
+    report.headers[name] = value
     editor.headers[name] = value
-    with pytest.raises(ValueError):
-        str(editor)
+    if strict:
+        error = UnsupportedVersionError if name == "VERSION" else ValidationError
+        with pytest.raises(error, match="header|encoding|VERSION"):
+            dumps(report, mode=mode)
+        with pytest.raises(error, match="header|encoding|VERSION"):
+            editor.dumps()
+    else:
+        with pytest.raises(
+            EncodingError if name == "ENCODING" else SerializationError,
+            match="header|encoding",
+        ):
+            dumps(report, mode=mode)
+        with pytest.raises(
+            EncodingError if name == "ENCODING" else StructureError,
+            match="header|encoding",
+        ):
+            editor.dumps()
 
 
 def test_editor_rejects_invalid_tag_names() -> None:
     editor = Editor()
-    with pytest.raises(InvalidStructureError):
-        editor.add_tag("NAME><MEMO")
-    child = editor.add_tag("NAME")
-    child.tag = "NAME><MEMO"
-    with pytest.raises(InvalidStructureError):
-        str(editor)
+    with pytest.raises(StructureError):
+        editor.add("NAME><MEMO")
+    editor.add("NAME")
+    editor.xml[0].tag = "NAME><MEMO"
+    with pytest.raises(StructureError):
+        editor.dumps()
 
 
 def test_editor_keeps_interleaved_children() -> None:
-    doc = Editor("<OFX><ITEM>A</ITEM><NOTE>B</NOTE><ITEM>C</ITEM></OFX>", strict=False)
-    assert [line for line, depth in doc.format() if depth == 1] == [
+    doc = Editor.loads(
+        "<OFX><ITEM>A</ITEM><NOTE>B</NOTE><ITEM>C</ITEM></OFX>", mode="compatible"
+    )
+    assert [
+        line.strip() for line in doc.dumps().splitlines() if line.startswith("\t")
+    ] == [
         "<ITEM>A",
         "<NOTE>B",
         "<ITEM>C",
     ]
-    doc.note = "edited"
-    assert [line for line, depth in doc.format() if depth == 1] == [
+    doc.set_text("note", "edited")
+    assert [
+        line.strip() for line in doc.dumps().splitlines() if line.startswith("\t")
+    ] == [
         "<ITEM>A",
         "<NOTE>edited",
         "<ITEM>C",
     ]
 
 
-def test_editor_failed_reparse_keeps_original() -> None:
-    doc = Editor(bank(), strict=False)
-    before = str(doc)
-    with pytest.raises(InvalidStructureError):
-        doc.parse("VERSION:200\n<OTHER/>")
-    assert str(doc) == before
-    doc.reload_xml()
-    assert str(doc) == before
+def test_failed_save_keeps_edits_and_original_file(tmp_path: Path) -> None:
+    path = tmp_path / "statement.ofx"
+    path.write_bytes(XML.encode())
+    doc = Editor.load(path)
+    first, second = doc.findall("STMTTRN")
+    first.set_text("MEMO", "Reviewed")
+    first.set_text("TRNAMT", "bad")
+    with pytest.raises(ValidationError, match="TRNAMT"):
+        doc.save(path, overwrite=True)
+    assert path.read_bytes() == XML.encode()
+    assert first.get_text("MEMO") == "Reviewed" and first.get_text("TRNAMT") == "bad"
+    assert second.get_text("TRNAMT") == "-1,25"
+    first.set_decimal("TRNAMT", Decimal("12.50"))
+    doc.save(path, overwrite=True)
+    assert [
+        (t.memo, t.amount.as_tuple()) for _, t in load(path).iter_transactions()
+    ] == [
+        ("Reviewed", Decimal("12.50").as_tuple()),
+        (None, Decimal("-1.25").as_tuple()),
+    ]
 
 
 def test_editor_rejects_lossy_mixed_content() -> None:
-    with pytest.raises(InvalidStructureError):
-        Editor("<OFX><NAME>original<NOTE>text</NOTE></NAME></OFX>", strict=False)
+    with pytest.raises(StructureError):
+        Editor.loads(
+            "<OFX><NAME>original<NOTE>text</NOTE></NAME></OFX>", mode="compatible"
+        )
 
 
 @pytest.mark.parametrize("date", ["00000000invalid", "20240101.123", "202401010930.25"])
 def test_invalid_dates(date: str) -> None:
     with pytest.raises(ParseError, match="dtposted"):
-        loads(bank(date=date), strict=False)
+        loads(bank(date=date), mode="compatible")
 
 
 def test_mixed_custom_and_standard_dates() -> None:
     statement = (
         loads(
             bank("<DTUSER>202402021200</DTUSER>", date="010224"),
-            strict=False,
-            custom_date_format="%d%m%y",
+            mode="compatible",
+            date_format="%d%m%y",
         )
         .accounts[0]
         .statement
     )
-    assert isinstance(statement, Statement)
-    assert statement.transactions[0].posted_date == datetime(2024, 2, 1)
+    assert isinstance(statement, BankStatement)
+    assert statement.transactions[0].posted_date == date(2024, 2, 1)
     assert statement.transactions[0].user_date == datetime(2024, 2, 2, 12)
 
 
@@ -173,75 +243,105 @@ def test_mixed_custom_and_standard_dates() -> None:
 )
 def test_duplicate_transaction_fields(extra: str) -> None:
     with pytest.raises(ParseError):
-        loads(bank(extra), strict=False)
-    statement = loads(bank(extra), strict=False, fail_fast=False).accounts[0].statement
-    assert isinstance(statement, Statement)
-    assert not statement.transactions and len(statement.discarded_entries) == 1
-
-
-def test_reject_nested_amount_markup() -> None:
-    with pytest.raises(ParseError):
-        loads(bank(amount="1<OTHER>ignored</OTHER>2"))
-
-
-def test_prevent_transaction_field_borrowing() -> None:
-    data = bank().replace(
-        "<TRNAMT>1.25</TRNAMT>", "<OTHER><TRNAMT>1.25</TRNAMT></OTHER>"
-    )
-    with pytest.raises(ParseError):
-        loads(data)
-
-
-def test_aware_date_writes_utc() -> None:
-    report = loads(bank(), strict=False)
+        loads(bank(extra), mode="compatible")
+    report = loads(bank(extra), mode="recover")
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
+    assert not statement.transactions and report.discarded_count == 1
+
+
+@pytest.mark.parametrize(
+    "tag,original",
+    [("TRNAMT", "-1,25"), ("FITID", "001"), ("DTPOSTED", "20260402123456.123[-5:EST]")],
+)
+@pytest.mark.parametrize(
+    "nested", [False, True], ids=["nested-content", "borrowed-field"]
+)
+def test_transaction_fields_must_be_direct_scalars(
+    tag: str, original: str, nested: bool
+) -> None:
+    field = f"<{tag}>{original}</{tag}>"
+    malformed = (
+        f"<OTHER>{field}</OTHER>"
+        if nested
+        else f"<{tag}>{original}<OTHER>2</OTHER></{tag}>"
+    )
+    source = XML.replace(field, malformed, 1)
+    assert source != XML
+    control = loads(XML)
+    with pytest.raises(
+        ValidationError,
+        match="Unexpected field in STMTTRN" if nested else f"Invalid {tag}",
+    ):
+        loads(source)
+    assert loads(XML, mode="compatible") == control
+    with pytest.raises(ParseError, match=f"Ambiguous transaction {tag.lower()}"):
+        loads(source, mode="compatible")
+    recovered = loads(source, mode="recover")
+    (issue,) = recovered.diagnostics
+    assert (issue.account_index, issue.entry_index, issue.action) == (0, 0, "discarded")
+    assert recovered.accounts[1] == control.accounts[1]
+    assert [account.kind for account, _ in recovered.iter_transactions()] == [
+        control.accounts[1].kind
+    ]
+
+
+def test_aware_date_preserves_offset() -> None:
+    report = loads(bank(), mode="compatible")
+    statement = report.accounts[0].statement
+    assert isinstance(statement, BankStatement)
     entry = statement.transactions[0]
     entry.posted_date = datetime(2025, 1, 1, 0, 30, tzinfo=timezone(timedelta(hours=1)))
-    parsed = loads(dumps(report, strict=False), strict=False).accounts[0].statement
-    assert isinstance(parsed, Statement)
-    assert parsed.transactions[0].posted_date == entry.posted_date.astimezone(
-        UTC
-    ).replace(tzinfo=None)
+    parsed = (
+        loads(dumps(report, mode="compatible"), mode="compatible").accounts[0].statement
+    )
+    assert isinstance(parsed, BankStatement)
+    assert parsed.transactions[0].posted_date == entry.posted_date.astimezone(UTC)
+    assert isinstance(parsed.transactions[0].posted_date, datetime)
+    assert parsed.transactions[0].posted_date.utcoffset() == timedelta(hours=1)
 
 
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
 def test_refuse_invalid_money_before_writing(value: str, tmp_path: Path) -> None:
-    report = loads(bank(), strict=False)
+    report = loads(bank(), mode="compatible")
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     statement.transactions[0].amount = Decimal(value)
     path = tmp_path / "statement.ofx"
     path.write_bytes(b"original")
-    with pytest.raises(ValueError):
-        dump(report, path, strict=False)
+    with pytest.raises(SerializationError, match="Non-finite TRNAMT"):
+        dump(report, path, mode="compatible", overwrite=True)
     assert path.read_bytes() == b"original"
 
 
 def test_writer_rejects_empty_id() -> None:
-    report = loads(bank(), strict=False)
+    report = loads(bank(), mode="compatible")
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
-    statement.transactions[0].id = " "
-    with pytest.raises(ValueError):
-        dumps(report, strict=False)
+    assert isinstance(statement, BankStatement)
+    statement.transactions[0].fitid = " "
+    with pytest.raises(SerializationError, match="Missing transaction ID"):
+        dumps(report, mode="compatible")
 
 
-def test_short_writes_are_reported() -> None:
+def test_text_streams_are_rejected_before_writing() -> None:
     class ShortStream(StringIO):
         def write(self, text: str, /) -> int:
             return super().write(text[:2])
 
-    with pytest.raises(OSError):
-        dump(loads(bank(), strict=False), ShortStream(), strict=False)
+    from typing import Any
+
+    stream: Any = ShortStream()
+    with pytest.raises(TypeError, match="binary stream"):
+        dump(loads(bank(), mode="compatible"), stream, mode="compatible")
+    assert not stream.getvalue()
 
 
 def test_statement_outputs_are_private(tmp_path: Path) -> None:
     path = tmp_path / "statement.ofx"
-    dump(loads(bank(), strict=False), path, strict=False)
+    dump(loads(bank(), mode="compatible"), path, mode="compatible")
     assert path.stat().st_mode & 0o077 == 0
     other = tmp_path / "edit.ofx"
-    Editor(bank(), strict=False).write(other)
+    Editor.loads(bank(), mode="compatible").save(other)
     assert other.stat().st_mode & 0o077 == 0
 
 
@@ -251,7 +351,7 @@ def test_binary_short_write() -> None:
             return super().write(bytes(data)[:1])
 
     with pytest.raises(OSError, match="binary"):
-        dump(loads(bank(), strict=False), Partial(), strict=False)
+        dump(loads(bank(), mode="compatible"), Partial(), mode="compatible")
 
 
 def test_path_write_failure_preserves_file(
@@ -265,7 +365,7 @@ def test_path_write_failure_preserves_file(
 
     monkeypatch.setattr(os, "replace", fail_replace)
     with pytest.raises(OSError, match="replace failed"):
-        dump(loads(bank(), strict=False), path, strict=False)
+        dump(loads(bank(), mode="compatible"), path, mode="compatible", overwrite=True)
     assert path.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [path]
 
@@ -276,9 +376,9 @@ def test_symlink_output_is_refused(tmp_path: Path) -> None:
     link = tmp_path / "output.ofx"
     link.symlink_to(target)
     with pytest.raises(ValueError, match="regular"):
-        dump(loads(bank(), strict=False), link, strict=False)
+        dump(loads(bank(), mode="compatible"), link, mode="compatible")
     with pytest.raises(ValueError, match="regular"):
-        Editor(bank(), strict=False).write(link)
+        Editor.loads(bank(), mode="compatible").save(link)
     assert link.is_symlink() and target.read_bytes() == b"old"
 
 
@@ -289,50 +389,57 @@ def test_read_only_output_is_refused(
     path.write_bytes(b"old")
     monkeypatch.setattr(os, "access", lambda path, mode: False)
     with pytest.raises(PermissionError):
-        dump(loads(bank(), strict=False), path, strict=False)
+        dump(loads(bank(), mode="compatible"), path, mode="compatible")
     assert path.read_bytes() == b"old"
 
 
 def test_editor_guards_apply_to_edits() -> None:
-    doc = Editor("<OFX><NAME>text</NAME></OFX>", strict=False)
-    doc["name"][0].add_tag("NOTE")
-    with pytest.raises(InvalidStructureError, match="Mixed"):
-        str(doc)
-    doc = Editor("<OFX/>", strict=False)
+    doc = Editor.loads("<OFX><NAME>text</NAME></OFX>", mode="compatible")
+    doc.findall("name")[0].add("NOTE")
+    with pytest.raises(StructureError, match="Mixed"):
+        doc.dumps()
+    doc = Editor.loads("<OFX/>", mode="compatible")
     assert doc.xml is not None
-    element = doc.xml
-    node: TagNode = doc
+    node: Element = doc
     for _ in range(reader.MAX_DEPTH):
-        node = node.add_tag("ITEM")
-        element = ET.SubElement(element, "ITEM")
-    with pytest.raises(InvalidStructureError, match="depth"):
-        str(doc)
-    with pytest.raises(InvalidStructureError, match="depth"):
-        doc.reload_xml()
+        node = node.add("ITEM")
+    with pytest.raises(StructureError, match="depth"):
+        doc.dumps()
+    assert not doc.validate().valid
 
 
 def test_editor_round_trip_reviewed_samples() -> None:
-    for sample in FIXTURES.rglob("*"):
-        if sample.is_file():
-            doc = Editor(sample, strict=False)
-            assert Editor(str(doc), strict=False).format() == doc.format(), sample.name
+    def fields(document: Editor) -> list[tuple[str, str]]:
+        return [
+            (n.tag, (n.text or "").strip()) for n in document.xml.iter() if len(n) == 0
+        ]
+
+    samples = [sample for sample in FIXTURES.rglob("*") if sample.is_file()]
+    assert samples
+    for sample in samples:
+        doc = Editor.load(sample, mode="compatible")
+        original = fields(doc)
+        wire = doc.dumps()
+        reopened = Editor.loads(wire, mode="compatible")
+        assert fields(reopened) == original, sample.name
+        assert reopened.dumps() == wire, sample.name
 
 
 def test_input_size_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reader, "MAX_INPUT_SIZE", 6)
-    assert loads(b"<OFX/>", strict=False).accounts == []
+    assert loads(b"<OFX/>", mode="compatible").accounts == []
     with pytest.raises(ParseError, match="size"):
-        loads(b"<OFX/> ", strict=False)
+        loads(b"<OFX/> ", mode="compatible")
 
 
 def test_encoding_failures_and_utf32() -> None:
     with pytest.raises(ParseError, match="encoding"):
-        loads(b"ENCODING:cp9999\n<OFX/>", strict=False)
+        loads(b"ENCODING:cp9999\n<OFX/>", mode="compatible")
     with pytest.raises(ParseError, match="encoding"):
-        loads(b"<OFX>\xff</OFX>", strict=False)
+        loads(b"<OFX>\xff</OFX>", mode="compatible")
     assert (
-        loads(bank().encode("utf-32"), strict=False).accounts
-        == loads(bank(), strict=False).accounts
+        loads(bank().encode("utf-32"), mode="compatible").accounts
+        == loads(bank(), mode="compatible").accounts
     )
 
 
@@ -346,19 +453,16 @@ def test_nested_balance_markup_is_invalid() -> None:
         "</STMTRS>", "<LEDGERBAL><BALAMT>1<OTHER/>2</BALAMT></LEDGERBAL></STMTRS>"
     )
     with pytest.raises(ParseError, match="balamt"):
-        loads(data, strict=False)
+        loads(data, mode="compatible")
 
 
 def test_multiple_amounts_never_select_the_first_silently() -> None:
     source = "<OFX><INVSTMTRS><BUYMF><TOTAL>1</TOTAL><TOTAL>2</TOTAL></BUYMF></INVSTMTRS></OFX>"
     with pytest.raises(ParseError, match="total"):
-        loads(source, strict=False)
-    statement = loads(source, strict=False, fail_fast=False).accounts[0].statement
-    assert (
-        statement
-        and not statement.transactions
-        and len(statement.discarded_entries) == 1
-    )
+        loads(source, mode="compatible")
+    report = loads(source, mode="recover")
+    statement = report.accounts[0].statement
+    assert statement and not statement.transactions and report.discarded_count == 1
 
 
 def test_duplicate_balance_recovery() -> None:
@@ -367,53 +471,59 @@ def test_duplicate_balance_recovery() -> None:
         "<LEDGERBAL><BALAMT>1</BALAMT><BALAMT>2</BALAMT></LEDGERBAL></STMTRS>",
     )
     with pytest.raises(ParseError, match="balamt"):
-        loads(data, strict=False)
-    statement = loads(data, strict=False, fail_fast=False).accounts[0].statement
-    assert isinstance(statement, Statement)
-    assert statement.balance is None and len(statement.warnings) == 1
+        loads(data, mode="compatible")
+    report = loads(data, mode="recover")
+    statement = report.accounts[0].statement
+    assert isinstance(statement, BankStatement)
+    assert (
+        statement.balance is None
+        and len([d.message for d in report.diagnostics if d.code == "INVALID_FIELD"])
+        == 1
+    )
 
 
 def test_explicit_eight_digit_custom_date() -> None:
-    report = loads(bank(date="31122024"), strict=False, custom_date_format="%d%m%Y")
+    report = loads(bank(date="31122024"), mode="compatible", date_format="%d%m%Y")
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
-    assert statement.transactions[0].posted_date == datetime(2024, 12, 31)
+    assert isinstance(statement, BankStatement)
+    assert statement.transactions[0].posted_date == date(2024, 12, 31)
 
 
-@pytest.mark.parametrize("strict", [True, False])
-def test_prevent_nested_statement_duplication(strict: bool) -> None:
-    with pytest.raises(ParseError):
-        loads("<OFX><STMTRS>" + bank()[5:-6] + "</STMTRS></OFX>", strict=strict)
+def test_prevent_nested_statement_duplication() -> None:
+    nested = XML.replace("<STMTRS>", "<STMTRS><STMTRS>", 1).replace(
+        "</STMTRS>", "</STMTRS></STMTRS>", 1
+    )
+    with pytest.raises(ValidationError, match="Unexpected field in STMTRS"):
+        loads(nested)
+    for mode in ("compatible", "recover"):
+        with pytest.raises(ParseError, match="Nested OFX statements"):
+            loads(nested, mode=mode)
 
 
 @pytest.mark.parametrize(
-    "source",
-    [
-        "<OFX><!-- unfinished</OFX>",
-        "<OFX><![CDATA[unfinished</OFX>",
-        "<?xml version='1.0'><OFX/>",
-    ],
+    "markup", ["<!-- unfinished", "<![CDATA[unfinished", "<?xml version='1.0'>"]
 )
-@pytest.mark.parametrize("strict", [True, False])
-def test_unterminated_markup_is_rejected(source: str, strict: bool) -> None:
-    with pytest.raises(ParseError):
-        loads(source, strict=strict)
+def test_unterminated_markup_is_rejected(markup: str) -> None:
+    source = XML.replace("<NAME>", markup + "<NAME>", 1)
+    for mode in ("strict", "compatible", "recover"):
+        with pytest.raises(StructureError, match="declaration"):
+            loads(source, mode=mode)
 
 
 def test_markup_in_cdata_remains_text() -> None:
     statement = (
-        loads(bank("<MEMO><![CDATA[<!DOCTYPE OFX>]]></MEMO>"), strict=False)
+        loads(bank("<MEMO><![CDATA[<!DOCTYPE OFX>]]></MEMO>"), mode="compatible")
         .accounts[0]
         .statement
     )
-    assert isinstance(statement, Statement)
+    assert isinstance(statement, BankStatement)
     assert statement.transactions[0].memo == "<!DOCTYPE OFX>"
 
 
 def test_custom_date_fallback_and_failure() -> None:
-    report = loads(bank(date="20240210"), strict=False, custom_date_format="%d%m%y")
+    report = loads(bank(date="20240210"), mode="compatible", date_format="%d%m%y")
     statement = report.accounts[0].statement
-    assert isinstance(statement, Statement)
-    assert statement.transactions[0].posted_date == datetime(2024, 2, 10)
+    assert isinstance(statement, BankStatement)
+    assert statement.transactions[0].posted_date == date(2024, 2, 10)
     with pytest.raises(ParseError, match="dtposted"):
-        loads(bank(date="310224"), strict=False, custom_date_format="%d%m%y")
+        loads(bank(date="310224"), mode="compatible", date_format="%d%m%y")

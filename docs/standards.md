@@ -44,14 +44,25 @@ exceptions below.
   stored history. A correction includes both the previous ID and action.
 - Pending transactions are a separate snapshot. Only pending transactions
   can use HOLD and only a hold can carry an expiration timestamp.
+  OFX 2.3 defines the list boundaries in `OFX_Banking_Messages.xsd` and
+  `OFX_Investment_Messages.xsd`. See `StatementTransaction` and
+  `PendingTransaction` in `OFX_Common.xsd` for field cardinality, and
+  `InvestmentTransaction` and `InvestmentBankTransaction` in
+  `OFX_Investment.xsd` for trade identifiers and brokerage cash entries.
 - A decimal may have a sign and a decimal point or comma. The 32-character
   limit includes punctuation. Group separators and exponents are invalid.
   The writer uses fixed-point notation and rejects unsupported precision.
+  OFX 2.3 `OFX_Common.xsd` permits a fraction without a leading zero in
+  `AmountType`. The writer omits that zero when needed to fit 32 characters.
 - Date-times have a date, optionally followed by six time digits, then
   optionally milliseconds and a GMT offset. Strict offsets range from
   −12 to +12 hours. Python cannot represent second 60. The reader maps
-  recorded leap seconds to the next UTC second, preserving milliseconds.
-  Update the boundary dates in `parser/values.py` with the
+  recorded leap seconds to the next second in the supplied offset,
+  preserving milliseconds. The writer retains an unchanged leap second.
+  OFX 2.3 `OFX_Common.xsd` defines date precision in `DateTimeType` and
+  the placement of `DTUSER` before `TRNAMT` in `StatementTransaction`.
+  Editor insertions follow the selected version's field sequence.
+  Update the boundary dates in `_codec/dates.py` with the
   [IERS leap second history](https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second_History.dat)
   when another leap second is announced.
 - A brokerage statement uses `INVSTMTRS`. Its snapshot date is independent
@@ -83,63 +94,65 @@ tags. It retains sign-on data, so review the result before sharing.
 
 ## QFX
 
-The `qfx` profile is an ofxkit interoperability policy. It validates the
+The `qfx` format is an ofxkit interoperability policy. It validates the
 underlying statement against the selected OFX version. It isolates Intuit
 extensions so their contents cannot supply a missing payee, amount or
 institution identifier. It rejects other unknown fields, even in SGML.
-The default `ofx` profile rejects Intuit tags in XML. In SGML it can read
+Strict OFX validation rejects Intuit tags in XML. In SGML it can read
 supported Intuit extensions and write the two sign-on identifiers.
-Use `profile="qfx"` on both read and write to preserve additional Intuit tags.
+Use `format="qfx"` on import to preserve additional Intuit tags on export.
 
 Only direct children of `SONRS` supply `INTU.BID` and `INTU.USERID`.
 An identifier must be unique and nonempty when present. The QFX writer
 requires `INTU.BID`. The user ID is optional. Neither identifier is checked
 against an external institution directory. To update the identifiers, use
-`dataclasses.replace` on `report.signon` with `intuit_id` or `intuit_user_id`
+`copy.replace(report.signon, ...)` with `intuit_id` or `intuit_user_id`
 and assign the result back to `report.signon`.
 
 Other `INTU.*` elements can appear in supported sign-on, response, account,
 statement, transaction, balance and investment aggregates. See
-[`parser/qfx.py`](../src/ofxkit/parser/qfx.py) for the allowed parents.
+[`_qfx.py`](../src/ofxkit/_qfx.py) for the allowed parents.
 An extension can hold text or child elements. Attributes, mixed content
-and embedded credential fields are rejected in the QFX profile.
+and embedded credential fields are rejected in strict QFX mode.
 `report.qfx.extensions` records each original element's name, parent path,
 zero-based sibling index, value and children. The snapshot stays unchanged
 when you edit the report. Retained elements follow their records on export.
 
 ## Recovery and diagnostics
 
-Use `profile="compatibility"` for incomplete headers, leading whitespace
+Use `mode="compatible"` for incomplete headers, leading whitespace
 before XML and some missing end tags. For byte input the reader can recover
 UTF-8 mislabeled as a legacy encoding and Windows-1252 in undeclared legacy
 SGML. Review the text after an encoding repair. Arbitrary malformed markup
 has no lossless guarantee. Input size and declaration checks always apply.
 
-`report.diagnostics` contains value-free issues. The editor exposes reader
+`report.diagnostics` contains value-free diagnostics. The editor exposes reader
 issues on `document.diagnostics`. An error can indicate a retained duplicate
 or a discarded entry. Check the code before using the statement.
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
-| `DUPLICATE_FITID` | error | A posted ID repeats within an account. Both entries remain. |
-| `INVALID_TRANSACTION_AMOUNT`, `DISCARDED_ENTRY` | error | Entry recovery skipped a bad amount or another malformed record. |
-| `MISSING_INSTITUTION_ID` | warning | QFX import found no sign-on `INTU.BID`. |
+| `DUPLICATE_FITID` | error | A posted ID repeats within an account. Strict validation rejects it. Compatible and recovery modes retain both. |
+| `INVALID_TRANSACTION_AMOUNT`, `DISCARDED_ENTRY` | error | An invalid amount was rejected or recovery skipped a malformed entry. |
+| `MISSING_INSTITUTION_ID` | warning or error | A missing sign-on `INTU.BID` warns on QFX import and prevents QFX export. |
 | `UNKNOWN_VENDOR_EXTENSION` | warning | Additional Intuit data is available for inspection. |
 | `ZERO_DATE`, `NONSTANDARD_DATE` | warning | A zero date became `None` or a nonstandard date was parsed. |
-| `INVALID_FIELD` | warning | Inspect the account and statement warnings. |
+| `INVALID_FIELD` | warning or error | A field was repaired or rejected. Check its action and path. |
+| `INVALID_FIELD_ORDER`, `UNEXPECTED_FIELD`, `INVALID_STRUCTURE` | error | Check the field sequence, required tags and version. |
+| `INCOMPLETE_REPORT` | error | Recovery discarded entries and the export needs explicit acknowledgment. |
 | `ENCODING_MISMATCH` | warning | The reader recovered text using a different encoding. |
 | `MISSING_HEADER`, `NONSTANDARD_HEADER`, `LEADING_WHITESPACE` | warning | The reader accepted irregular document headers or a leading prefix. |
 | `REPAIRED_END_TAG`, `RECOVERED_MARKUP` | warning | The reader supplied a closing tag or used fallback markup handling. |
 
 ## Maintaining the rules
 
-`src/ofxkit/parser/statement_rules.json` records the statement constraints
+`src/ofxkit/_validation/statement_rules.json` records the statement constraints
 derived from the DTDs and XSDs above. The `children` entries give ordered
 child names, alternatives and repetition counts. The `values` entries give
 enumerations, maximum text lengths (A), maximum digit counts (N), dates,
 decimal values, non-negative values or empty responses. Where versions
 differ, each key lists the applicable data versions. Cross-field checks
-live in `parser/standard.py`. Keep the constraints and regression cases in
+live in `_validation/rules.py`. Keep the constraints and regression cases in
 `tests/test_standard.py` together when adding support for a new version.
 
 When the verified downloads are available, run the offline audit.

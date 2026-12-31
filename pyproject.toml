@@ -26,7 +26,7 @@ dev = [
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-exclude = ["src/ofxkit/mcc.py"]
+extend-exclude = ["src/ofxkit/_mcc.py"]
 
 [tool.uv.build-backend]
 source-include = ["docs/**/*.md"]

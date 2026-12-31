@@ -23,7 +23,7 @@ Additional cases cover regressions, editing, generated inputs and [reviewed fixt
 | [#176](https://github.com/jseutter/ofxparse/issues/176), [#183](https://github.com/jseutter/ofxparse/pull/183), [#173](https://github.com/jseutter/ofxparse/pull/173), [#128](https://github.com/jseutter/ofxparse/issues/128) | Read availability dates independently of posting and user dates. Prefer CHECKNUM over CHKNUM. Preserve REFNUM and leading zeros. |
 | [#124](https://github.com/jseutter/ofxparse/issues/124), [#164](https://github.com/jseutter/ofxparse/issues/164) | Expose transaction currencies, rates, and destination accounts. Keep source and destination details separate. |
 | [#145](https://github.com/jseutter/ofxparse/issues/145), [#149](https://github.com/jseutter/ofxparse/issues/149), [#175](https://github.com/jseutter/ofxparse/pull/175) | Write bank and card responses separately. Handle missing dates and optional sign-on fields. Preserve edited IDs, zero balances, and precise amounts. Keep the original sign-on timestamp text. |
-| [#58](https://github.com/jseutter/ofxparse/issues/58) | Use the explicit `custom_date_format` argument for ambiguous short dates. Parse settings are local to each call. |
+| [#58](https://github.com/jseutter/ofxparse/issues/58) | Use the explicit `date_format` argument for ambiguous short dates. Parse settings are local to each call. |
 
 Additional fixes include rejecting non-finite numbers, repairing the merchant
 category lookup, and recovering entries individually so one bad investment

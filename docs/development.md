@@ -21,7 +21,9 @@ uv run --offline --locked python scripts/check_dist.py
 ```
 
 CI requires 95% combined coverage and 90% branch coverage, then checks the
-installed wheel's API and types. The benchmark uses synthetic statements
+installed wheel's API and types. `scripts/check_api.py` checks both
+supported calls and expected type failures. Strict mypy reports an unused
+ignore if a previously rejected call becomes valid. The benchmark uses synthetic statements
 with 1,000 entries to measure bank and investment parsing, legacy text
 handling, statement writing and opening and saving editor documents in
 memory. It reports the median of seven timed runs after

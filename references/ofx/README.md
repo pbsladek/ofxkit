@@ -39,7 +39,7 @@ xmllint --nonet --noout --schema build/ofx/2.3/OFX2_Protocol.xsd example.xml
 
 Use a synthetic XML statement for `example.xml` and match the schema to
 its declared data version. The runtime validator uses the packaged
-[statement rules](../../src/ofxkit/parser/statement_rules.json) and never
+[statement rules](../../src/ofxkit/_validation/statement_rules.json) and never
 loads these downloads.
 
 ## Provenance and reuse
