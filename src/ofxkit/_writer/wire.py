@@ -103,11 +103,11 @@ class Builder:
 
 
 @lru_cache(maxsize=512)
-def _tags(tag: str) -> tuple[str, str]:
+def _tags(tag: str) -> tuple[str, str, bool]:
     name = tag.upper()
     if not _TAG.fullmatch(name):
         raise ValueError("Invalid OFX element")
-    return f"<{name}>", f"</{name}>"
+    return f"<{name}>", f"</{name}>", name.startswith("INTU.")
 
 
 def _render(
@@ -115,7 +115,7 @@ def _render(
     node: Element,
     depth: int,
     tabs: int,
-    xml: bool,
+    explicit_end: bool,
     qualified: bool = False,
 ) -> None:
     if depth >= MAX_DEPTH:
@@ -125,7 +125,8 @@ def _render(
     if node.attrib:
         raise ValueError("Unexpected attributes in OFX element")
     indent = "\t" * (depth + tabs)
-    start, end = _tags(node.tag)
+    start, end, vendor = _tags(node.tag)
+    explicit_end = explicit_end or vendor
     if qualified:
         start, end = XML_START, "</ofx:OFX>"
     if not len(node) and depth:
@@ -133,7 +134,7 @@ def _render(
         if node.tag.islower():
             text = text.strip()
         check_text(text)
-        close = end if xml or not text else ""
+        close = end if explicit_end or not text else ""
         escaped = escape(text, quote=False).replace("\r", "&#13;")
         lines.append(indent + start + escaped + close)
         return
@@ -141,7 +142,7 @@ def _render(
         raise ValueError("Mixed OFX content")
     lines.append(indent + start)
     for item in node:
-        _render(lines, item, depth + 1, tabs, xml)
+        _render(lines, item, depth + 1, tabs, explicit_end)
     lines.append(indent + end)
 
 

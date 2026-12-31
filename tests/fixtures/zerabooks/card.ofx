@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<?OFX OFXHEADER="200" VERSION="220" SECURITY="NONE" OLDFILEUID="NONE" NEWFILEUID="NONE"?>
+<OFX>
+  <SIGNONMSGSRSV1>
+    <SONRS>
+      <STATUS>
+        <CODE>0</CODE>
+        <SEVERITY>INFO</SEVERITY>
+      </STATUS>
+      <DTSERVER>20261001093000.000[-5:CDT]</DTSERVER>
+      <LANGUAGE>ENG</LANGUAGE>
+      <FI>
+        <ORG>EXAMPLE CARD</ORG>
+        <FID>99999</FID>
+      </FI>
+    </SONRS>
+  </SIGNONMSGSRSV1>
+
+  <CREDITCARDMSGSRSV1>
+    <CCSTMTTRNRS>
+      <TRNUID>1001</TRNUID>
+      <STATUS>
+        <CODE>0</CODE>
+        <SEVERITY>INFO</SEVERITY>
+      </STATUS>
+      <CCSTMTRS>
+        <CURDEF>USD</CURDEF>
+        <CCACCTFROM>
+          <ACCTID>XXXXXXXXXXXX1234</ACCTID>
+        </CCACCTFROM>
+
+        <BANKTRANLIST>
+          <DTSTART>20260901</DTSTART>
+          <DTEND>20260930</DTEND>
+
+          <STMTTRN>
+            <TRNTYPE>DEBIT</TRNTYPE>
+            <DTPOSTED>20260903</DTPOSTED>
+            <TRNAMT>-42.17</TRNAMT>
+            <FITID>EXC2609030001</FITID>
+            <NAME>NORTHSIDE COFFEE ROASTERS</NAME>
+          </STMTTRN>
+
+          <STMTTRN>
+            <TRNTYPE>DEBIT</TRNTYPE>
+            <DTPOSTED>20260911121500.000[-7:PDT]</DTPOSTED>
+            <TRNAMT>-318.40</TRNAMT>
+            <FITID>EXC2609110002</FITID>
+            <NAME>EXAMPLE AIR 0047</NAME>
+            <MEMO>ONLINE BOOKING</MEMO>
+          </STMTTRN>
+
+          <STMTTRN>
+            <TRNTYPE>CREDIT</TRNTYPE>
+            <DTPOSTED>20260915</DTPOSTED>
+            <TRNAMT>25.00</TRNAMT>
+            <FITID>EXC2609150003</FITID>
+            <NAME>NORTHSIDE OFFICE SUPPLY</NAME>
+            <MEMO>RETURN</MEMO>
+          </STMTTRN>
+
+          <STMTTRN>
+            <TRNTYPE>CREDIT</TRNTYPE>
+            <DTPOSTED>20260922</DTPOSTED>
+            <TRNAMT>1200.00</TRNAMT>
+            <FITID>EXC2609220004</FITID>
+            <NAME>PAYMENT THANK YOU</NAME>
+          </STMTTRN>
+
+          <STMTTRN>
+            <TRNTYPE>INT</TRNTYPE>
+            <DTPOSTED>20260930</DTPOSTED>
+            <TRNAMT>-19.62</TRNAMT>
+            <FITID>EXC2609300005</FITID>
+            <NAME>INTEREST CHARGE PURCHASES</NAME>
+          </STMTTRN>
+        </BANKTRANLIST>
+
+        <LEDGERBAL>
+          <BALAMT>-655.19</BALAMT>
+          <DTASOF>20260930</DTASOF>
+        </LEDGERBAL>
+      </CCSTMTRS>
+    </CCSTMTTRNRS>
+  </CREDITCARDMSGSRSV1>
+</OFX>

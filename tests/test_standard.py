@@ -253,6 +253,7 @@ def test_writer_validates_before_replacing(tmp_path: Path) -> None:
             dump(report, target, overwrite=True)
         assert target.read_text() == "keep"
     statement.balance = None
+    statement.balance_date = None
     with pytest.raises(ValidationError, match="STMTRS"):
         dump(report, target, overwrite=True)
     assert target.read_text() == "keep"
@@ -499,3 +500,24 @@ def test_rules_cover_reachable_fields_for_each_version() -> None:
                 queued.update(allowed - seen)
             else:
                 assert standard._field(name, version), (version, name)
+
+
+@pytest.mark.parametrize("tag", ["LEDGERBAL", "AVAILBAL"])
+@pytest.mark.parametrize("statement_tag", ["STMTRS", "CCSTMTRS"])
+def test_partial_balance_preserves_date(tag: str, statement_tag: str) -> None:
+    from ofxkit import validate
+
+    statement = BANK if statement_tag == "STMTRS" else CARD
+    partial = LEDGER.replace("LEDGERBAL", tag).replace(">0<", "><")
+    data = statement.replace(LEDGER, (LEDGER if tag == "AVAILBAL" else "") + partial)
+    report = loads(DECL + PI + "<OFX>" + SIGNON + data + "</OFX>", mode="recover")
+    assert [issue.tag for issue in report.diagnostics] == ["balamt"]
+    wire = dumps(report, mode="compatible")
+    balance = ET.fromstring(wire).find(f".//{statement_tag}/{tag}")
+    assert balance is not None
+    assert balance.findtext("DTASOF") == "20260403"
+    assert balance.find("BALAMT") is None
+    assert loads(wire, mode="recover").accounts == report.accounts
+    assert not validate(report).valid
+    with pytest.raises(ValidationError, match=tag):
+        dumps(report)

@@ -23,6 +23,12 @@ def _closing_tags(
     declared = False
     for token in _TOKEN.finditer(text):
         if not token[2]:
+            if (
+                token.start()
+                and token[0][:5].lower() == "<?xml"
+                and token[0][5:6].isspace()
+            ):
+                raise StructureError("Misplaced XML declaration")
             if header == "100" and token[0].startswith("<?"):
                 raise StructureError("Unexpected processing instruction in SGML")
             if header and token[0].startswith("<?OFX") and token[0][5:6].isspace():

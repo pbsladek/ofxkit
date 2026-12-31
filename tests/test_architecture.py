@@ -13,6 +13,7 @@ from ofxkit import (
     InvestmentAccount,
     InvestmentStatement,
     InvestmentTransaction,
+    ParseError,
     Report,
     dump,
     dumps,
@@ -140,11 +141,14 @@ def test_duplicate_security_ids_are_preserved() -> None:
 
 
 def test_missing_security_metadata() -> None:
-    report = loads(
-        "<OFX><SECLIST><SECINFO><SECNAME>Unknown</SECNAME></SECINFO></SECLIST></OFX>",
-        mode="compatible",
-    )
+    data = "<OFX><SECLIST><SECINFO><SECNAME>Unknown</SECNAME></SECINFO></SECLIST></OFX>"
+    with pytest.raises(ParseError, match="UNIQUEID"):
+        loads(data, mode="compatible")
+    report = loads(data, mode="recover")
     assert report.securities == []
+    (issue,) = [d for d in report.diagnostics if d.action == "discarded"]
+    assert (issue.tag, issue.account_index, issue.entry_index) == ("secinfo", None, 0)
+    assert not report.is_complete
 
 
 def test_investment_position_order() -> None:

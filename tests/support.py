@@ -7,6 +7,7 @@ from typing import BinaryIO, Literal, TextIO, overload
 from xml.etree import ElementTree as ET
 
 from ofxkit._codec.reader import OfxPreprocessedFile
+from ofxkit._validation.rules import SGML_KEYS, XML_KEYS
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MAX_BYTES = 64 * 1024
@@ -24,47 +25,78 @@ def open_file(filename: str, mode: Literal["rb", "r"] = "rb") -> BinaryIO | Text
     return path.open("rb") if mode == "rb" else path.open("r", encoding="utf-8")
 
 
+def _check_characters(text: str) -> None:
+    if any(not c.isprintable() and c not in "\r\n\t" for c in text):
+        raise ValueError("binary or control data")
+
+
+def _check_content(text: str) -> None:
+    if re.search(r"(?i)https?://|@|data:|javascript:", text):
+        raise ValueError("external content")
+
+
 def validate_sample(data: bytes) -> None:
     if len(data) > MAX_BYTES:
         raise ValueError("oversized fixture")
     text = data.decode("utf-8")
-    if any(not c.isprintable() and c not in "\r\n\t" for c in text):
-        raise ValueError("binary or control data")
+    _check_characters(text)
     if re.search(r"<!(?!\[CDATA\[)|<\?(?!(?:xml|OFX)\s)", text):
         raise ValueError("unexpected markup declaration")
     prefix, _, body = text.partition("<")
-    if any(
-        line.strip() and not re.fullmatch(r"[A-Z]+:[A-Za-z0-9 .-]*", line.strip())
-        for line in prefix.splitlines()
-    ):
-        raise ValueError("unexpected header")
-    if not body or re.search(r"(?i)https?://|@|data:|javascript:", body):
-        raise ValueError("missing body or external content")
-    if re.search(
-        r"(?im)^ENCODING:(?!(?:USASCII|UTF-8)$)|^CHARSET:(?!(?:1252|NONE)$)",
-        prefix.replace("\r", "\n"),
-    ):
-        raise ValueError("unexpected legacy encoding")
-    normalized = OfxPreprocessedFile(text).text
+    for raw in prefix.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        key, sep, value = line.partition(":")
+        if (
+            key not in SGML_KEYS
+            or not sep
+            or not re.fullmatch(r"[A-Za-z0-9 .-]*", value)
+        ):
+            raise ValueError("unexpected header")
+        if (key == "ENCODING" and value not in ("USASCII", "UTF-8")) or (
+            key == "CHARSET" and value not in ("1252", "NONE")
+        ):
+            raise ValueError("unexpected legacy encoding")
+    if not body:
+        raise ValueError("missing body")
+    _check_content(body)
+    source = OfxPreprocessedFile(text)
+    if not prefix.strip():
+        if set(source.headers).difference(XML_KEYS):
+            raise ValueError("unexpected header")
+        if source.encoding not in ("utf-8", "ascii"):
+            raise ValueError("unexpected XML encoding")
+    normalized = source.text
     depth = 0
-    for event, tag in ET.iterparse(
+    root: ET.Element | None = None
+    parser = ET.iterparse(
         StringIO(normalized[normalized.index("<") :]), events=("start", "end")
-    ):
+    )
+    for event, tag in parser:
         if event == "start":
             depth += 1
             if depth > MAX_DEPTH:
                 raise ValueError("excessive nesting")
-            if depth == 1 and tag.tag != "OFX":
-                raise ValueError("missing OFX root")
+            if depth == 1:
+                if tag.tag != "OFX":
+                    raise ValueError("missing OFX root")
+                root = tag
+            if depth > 1 and tag.tag == "OFX":
+                raise ValueError("nested OFX root")
             if tag.attrib or tag.tag not in ALLOWED_TAGS:
                 raise ValueError("unapproved tag or attribute")
         else:
-            if (
-                tag.tag in {"INTU.USERID", "SESSCOOKIE", "CLTCOOKIE"}
-                and (tag.text or "").strip() != "placeholder"
+            if tag.tag in {"INTU.USERID", "SESSCOOKIE", "CLTCOOKIE"} and (
+                len(tag) or (tag.text or "").strip() != "placeholder"
             ):
                 raise ValueError("unredacted identity or cookie")
             depth -= 1
+    if root is None:
+        raise ValueError("missing OFX root")
+    for value in root.itertext():
+        _check_characters(value)
+        _check_content(value)
 
 
 def check_fixtures(root: Path = FIXTURES) -> None:

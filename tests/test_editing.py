@@ -1,5 +1,6 @@
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -102,3 +103,41 @@ def test_editor_handles_none_encoding(tmp_path: Path) -> None:
     document.save(path)
     assert "Café" in path.read_text(encoding="utf-8")
     assert Editor.load(path, mode="compatible").findall("name")[0].text == "Café"
+
+
+@pytest.mark.parametrize("mode", ["strict", "compatible"])
+def test_live_root_edit_cannot_be_silently_rewritten(
+    mode: Literal["strict", "compatible"], tmp_path: Path
+) -> None:
+    from .test_standard import XML
+
+    doc = Editor.loads(XML, mode=mode)
+    path = tmp_path / "statement.ofx"
+    doc.save(path)
+    original = path.read_bytes()
+    doc.xml.tag = "OTHER"
+    assert not doc.validate().valid
+    with pytest.raises(StructureError, match="root"):
+        doc.save(path, overwrite=True)
+    assert path.read_bytes() == original
+    doc.xml.tag = "OFX"
+    assert doc.validate().valid
+
+
+@pytest.mark.parametrize(
+    "children", ["<NAME>one</NAME><NAME>two</NAME>", "<NAME><OTHER>two</OTHER></NAME>"]
+)
+def test_text_reads_reject_ambiguous_scalars(children: str) -> None:
+    doc = Editor.loads(f"<OFX>{children}</OFX>", mode="compatible")
+    with pytest.raises(StructureError, match="unique|scalar"):
+        doc.get_text("NAME")
+    assert doc.find("NAME") is not None
+
+
+def test_compatible_editor_rejects_nested_document() -> None:
+    with pytest.raises(StructureError, match="root"):
+        Editor.loads("<OFX><EXTRA><OFX/></EXTRA></OFX>", mode="compatible")
+    doc = Editor.loads("<OFX><EXTRA/></OFX>", mode="compatible")
+    doc.require("EXTRA").add("OFX")
+    with pytest.raises(StructureError, match="root"):
+        doc.dumps()

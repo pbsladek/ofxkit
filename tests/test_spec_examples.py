@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 
@@ -76,10 +76,18 @@ def test_mixed_brokerage_records() -> None:
 
 def test_legacy_card() -> None:
     with open_file("synthetic/card.qfx") as stream:
-        (account,) = load(stream, mode="compatible").accounts
+        report = load(stream, format="qfx", mode="compatible")
+    assert [d.code for d in report.diagnostics] == [
+        "NONSTANDARD_DATE",
+        "MISSING_INSTITUTION_ID",
+    ]
+    (account,) = report.accounts
     assert account.kind == AccountKind.CREDIT_CARD
     assert isinstance(account.statement, BankStatement)
     (entry,) = account.statement.transactions
+    assert isinstance(entry.posted_date, datetime)
+    assert entry.posted_date.utcoffset() == timedelta(hours=-5)
+    assert entry.posted_date.replace(tzinfo=None) == datetime(2026, 4, 2, 11)
     assert entry.posted_date == datetime(2026, 4, 2, 16, tzinfo=UTC)
     assert entry.fitid == "001"
     assert entry.amount == account.statement.balance == Decimal("-42.50")

@@ -2,6 +2,7 @@ import re
 from xml.etree.ElementTree import Element
 
 from .._codec.reader import OfxPreprocessedFile, Source, parse_tree
+from .._codec.tags import POSITIONS, TRADES
 from .._context import ParseContext, ReadOptions
 from .._preservation import remainder, retain, retain_listing, retain_report
 from .._qfx import identifier, isolate
@@ -46,18 +47,63 @@ _SOURCES = {
     "ccacctfrom": AccountKind.CREDIT_CARD,
     "invacctfrom": AccountKind.INVESTMENT,
 }
-_STATEMENT_FIELDS = frozenset(
-    (
-        "curdef",
-        "banktranlist",
-        "banktranlistp",
-        "ledgerbal",
-        "availbal",
-        "invtranlist",
-        "invposlist",
-        "invbal",
-    )
-)
+_BANK_LISTS = frozenset(("banktranlist", "banktranlistp"))
+_INVESTMENT_LISTS = frozenset(("invtranlist", "invposlist"))
+_LISTS = _BANK_LISTS | _INVESTMENT_LISTS
+_DATES = frozenset(("dtstart", "dtend", "dtasof"))
+_BALANCES = frozenset(("ledgerbal", "availbal"))
+_DIRECT_FIELDS = _BALANCES | {"curdef", "invbal"}
+_STATEMENT_FIELDS = _LISTS | _DATES | _DIRECT_FIELDS
+_INVESTMENT_ENTRIES = TRADES | {"invbanktran"}
+
+
+def _check_statement(node: Element, kind: AccountKind) -> None:
+    check_singletons(node, _STATEMENT_FIELDS)
+    investment = kind == AccountKind.INVESTMENT
+    allowed = _INVESTMENT_LISTS if investment else _BANK_LISTS
+    ledger_name = "invtranlist" if investment else "banktranlist"
+    ledger = next(node.iterfind(ledger_name), node)
+    positions = next(node.iterfind("invposlist"), node)
+    pending = node.find("banktranlistp")
+    for parent in node.iter():
+        if not len(parent):
+            continue
+        if parent.tag in allowed or parent.tag in _BALANCES:
+            check_singletons(parent, _DATES)
+        if parent.tag in _BALANCES:
+            for field in parent.iter():
+                if field.tag in ("balamt", "dtasof") and field not in parent:
+                    raise StructureError(f"Misplaced {field.tag.upper()} in balance")
+        for child in parent:
+            tag = child.tag
+            if tag in _LISTS:
+                if parent is not node or tag not in allowed:
+                    raise StructureError(f"Misplaced {tag.upper()}")
+            elif tag in _DIRECT_FIELDS and parent is not node:
+                raise StructureError(f"Misplaced {tag.upper()} in statement")
+            elif tag in ("dtstart", "dtend") and parent is not ledger:
+                if parent.tag not in ("periodtodate", "incepttodate", "yeartodate"):
+                    raise StructureError(f"Misplaced {tag.upper()} in statement")
+            elif tag == "stmttrnp":
+                if parent is not pending:
+                    raise StructureError(
+                        "Misplaced pending entry outside BANKTRANLISTP"
+                    )
+            elif tag == "stmttrn":
+                if parent is pending:
+                    raise StructureError("Posted transaction in BANKTRANLISTP")
+                if parent is not ledger and not (
+                    investment and parent.tag == "invbanktran"
+                ):
+                    raise StructureError(
+                        f"Misplaced transaction outside {ledger_name.upper()}"
+                    )
+            elif tag in _INVESTMENT_ENTRIES and (
+                not investment or parent is not ledger
+            ):
+                raise StructureError("Misplaced investment entry outside INVTRANLIST")
+            elif tag in POSITIONS and (not investment or parent is not positions):
+                raise StructureError("Misplaced position outside INVPOSLIST")
 
 
 def _status(node: Element) -> Status:
@@ -122,7 +168,8 @@ def _account(
     sources = [child for child in node if child.tag in _SOURCES]
     source = sources[0] if sources else node
     if not options.strict:
-        check_singletons(node, _STATEMENT_FIELDS)
+        if not listing:
+            _check_statement(node, kind)
         if sources and (
             len(sources) > 1
             or _SOURCES[source.tag] != kind

@@ -1,10 +1,11 @@
+from collections.abc import Iterator
 from xml.etree.ElementTree import Element
 
 from .._codec.tags import POSITIONS, SECURITIES, TRADES
 from .._context import ParseContext
 from .._preservation import retain, statement_template
 from ..enums import InvestmentType, PositionType, SecurityType
-from ..exceptions import ParseError, StructureError
+from ..exceptions import ParseError
 from ..models import (
     BankTransaction,
     BrokerageBalance,
@@ -19,14 +20,21 @@ from .values import (
     check_singletons,
     date_field,
     entries,
-    first,
     number,
     text,
 )
 
 _ENTRIES = TRADES | {"stmttrn", "invbanktran"}
+_ID_FIELDS = frozenset(("secid", "uniqueid", "uniqueidtype"))
+_SECURITY_FIELDS = _ID_FIELDS | {"secname", "ticker"}
 _CASH_FIELDS = frozenset(("stmttrn", "subacctfund"))
-_TRADE_FIELDS = frozenset(("invtran", "fitid", "reversalfitid", "dttrade", "dtsettle"))
+_TRADE_FIELDS = _ID_FIELDS | {
+    "invtran",
+    "fitid",
+    "reversalfitid",
+    "dttrade",
+    "dtsettle",
+}
 
 
 def _security_id(node: Element) -> SecurityId | None:
@@ -44,40 +52,55 @@ def _shares(node: Element) -> int | None:
     return int(value)
 
 
+def _security_sources(root: Element) -> Iterator[Element]:
+    unwrapped: set[Element] = set()
+    for node in root.iter():
+        if node.tag in ("seclist", "ofx"):
+            unwrapped.update(node.findall("secinfo"))
+        elif node.tag in SECURITIES or node in unwrapped:
+            yield node
+
+
+def _security(source: Element, options: ParseContext) -> Security:
+    if source.tag == "secinfo":
+        node = source
+        source = Element("otherinfo")
+        source.append(node)
+    else:
+        records = source.findall("secinfo")
+        if len(records) != 1:
+            raise ParseError("Expected one SECINFO per security")
+        node = records[0]
+    if not options.strict:
+        check_singletons(node, _SECURITY_FIELDS, descendants=True)
+    identifier = _security_id(node)
+    if identifier is None:
+        raise ParseError("Missing security UNIQUEID")
+    return retain(
+        Security(
+            id=identifier,
+            security_type=SecurityType(source.tag),
+            option_type=text(source, "opttype"),
+            strike_price=number(source, "strikeprice"),
+            expiration_date=date_field(source, "dtexpire", options),
+            shares_per_contract=_shares(source),
+            debt_type=text(source, "debttype"),
+            par_value=number(source, "parvalue"),
+            name=text(node, "secname"),
+            ticker=text(node, "ticker"),
+            memo=text(node, "memo") or text(node, "memo2"),
+        ),
+        source,
+    )
+
+
 def securities(root: Element, options: ParseContext) -> list[Security]:
-    result = []
-    for parent in root.iter():
-        if parent.tag not in SECURITIES and parent.tag not in ("seclist", "ofx"):
-            continue
-        for node in parent.findall("secinfo"):
-            identifier = _security_id(node)
-            if identifier is None:
-                continue
-            source = parent if parent.tag in SECURITIES else Element("otherinfo")
-            if source is not parent:
-                source.append(node)
-            result.append(
-                retain(
-                    Security(
-                        id=identifier,
-                        security_type=SecurityType(source.tag),
-                        option_type=text(source, "opttype"),
-                        strike_price=number(source, "strikeprice"),
-                        expiration_date=date_field(source, "dtexpire", options),
-                        shares_per_contract=_shares(source),
-                        debt_type=text(source, "debttype"),
-                        par_value=number(source, "parvalue"),
-                        name=text(node, "secname"),
-                        ticker=text(node, "ticker"),
-                        memo=text(node, "memo") or text(node, "memo2"),
-                    ),
-                    source,
-                )
-            )
-    return result
+    return entries(_security_sources(root), _security, options)
 
 
 def _position(node: Element, options: ParseContext) -> Position:
+    if not options.strict:
+        check_singletons(node, _ID_FIELDS, descendants=True)
     return retain(
         Position(
             security_type=PositionType(node.tag),
@@ -150,14 +173,8 @@ def _transaction(
 
 def parse_investment(node: Element, options: ParseContext) -> InvestmentStatement:
 
-    balances = first(node, "invbal")
-    dates = first(node, "invtranlist")
-    if (
-        not options.strict
-        and dates is not None
-        and any(child.tag in _ENTRIES for child in node)
-    ):
-        raise StructureError("Investment entries both inside and outside INVTRANLIST")
+    balances = node.find("invbal")
+    dates = node.find("invtranlist")
     ledger = dates if dates is not None else node
     return retain(
         InvestmentStatement(
@@ -168,8 +185,10 @@ def parse_investment(node: Element, options: ParseContext) -> InvestmentStatemen
                 optional=True,
             ),
             currency=text(node, "curdef"),
-            start_date=date_field(dates, "dtstart", options, optional=True),
-            end_date=date_field(dates, "dtend", options, optional=True),
+            start_date=date_field(
+                ledger.find("dtstart"), "dtstart", options, optional=True
+            ),
+            end_date=date_field(ledger.find("dtend"), "dtend", options, optional=True),
             transactions=entries(
                 (entry for entry in ledger if entry.tag in _ENTRIES),
                 _transaction,

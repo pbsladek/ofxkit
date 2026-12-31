@@ -12,6 +12,11 @@ This flag leaves document validation enabled. To replace an existing file,
 pass `overwrite=True`. Both safeguards require boolean values. Passing
 a string such as `"false"` raises `TypeError`.
 
+A ledger or available balance needs both an amount and an as-of date.
+If recovery retained only one, compatible export keeps that field and
+strict export rejects the incomplete balance. To remove the optional
+available balance, clear both `available_balance` and `available_balance_date`.
+
 ## Editing a transaction
 
 Change a record in place to keep optional fields such as payee addresses,
@@ -97,8 +102,10 @@ text = document.dumps()
 
 `add(name, value)` and `set_text(name, value)` insert new recognized fields
 in schema order when the version is known. Unknown fields are appended.
-Existing children keep their order. `set_text` rejects ambiguous or nested
-fields. Changes to `document.xml` take effect immediately.
+Existing children keep their order. Both `get_text` and `set_text` raise
+`StructureError` for repeated fields or fields with child elements. Use
+`findall` to inspect repeated elements. Changes to `document.xml` take
+effect immediately. The tree must have a single `OFX` root.
 
 | Method | Result |
 | --- | --- |

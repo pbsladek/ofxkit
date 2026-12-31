@@ -18,7 +18,7 @@ from ._codec.xml import compatible_xml
 from ._context import WriteOptions
 from ._io import Input, input_stream, write_file
 from ._output import checked_output, document_header
-from ._qfx import check_institution
+from ._qfx import check_editor_qfx
 from ._validation.rules import XML_ROOT, field_order
 from ._writer.wire import render
 from .diagnostics import Diagnostic, ValidationResult
@@ -105,8 +105,13 @@ class Element:
         )
 
     def get_text(self, name: str) -> str | None:
-        """Read a direct child without creating it."""
-        return self._node.findtext(_name(name))
+        """Read one direct scalar child without creating it."""
+        child = self._single(name)
+        if child is None:
+            return None
+        if len(child):
+            raise StructureError("Expected a scalar field")
+        return child.text or ""
 
     def set_text(self, name: str, value: str) -> None:
         """Update a unique scalar child or insert in schema order."""
@@ -208,6 +213,8 @@ class Editor(Element):
                 raise StructureError("Missing OFX root")
             for node in root.iter():
                 node.tag = _name(node.tag)
+                if node is not root and node.tag == "OFX":
+                    raise StructureError("Nested OFX root")
                 if node.attrib:
                     raise StructureError("Unexpected OFX attributes")
                 if (node.tail or "").strip() or (
@@ -215,7 +222,7 @@ class Editor(Element):
                 ):
                     raise StructureError("Mixed OFX content")
             if self._config.qfx:
-                check_institution(root, source.diagnostics)
+                check_editor_qfx(root, source.diagnostics)
         for node in root.iter():
             if node.text:
                 node.text = node.text.strip()
@@ -223,11 +230,20 @@ class Editor(Element):
         self._diagnostics = tuple(source.diagnostics)
 
     def _serialize(self, config: WriteOptions) -> str:
+        if self.xml.tag != "OFX":
+            raise StructureError("Expected OFX root")
         try:
             header, xml = document_header(self.headers, config.strict)
-            if config.qfx and not config.strict:
-                check_institution(self.xml)
             body = render(self.xml, 0, xml, xml and config.strict)
+            if not config.strict:
+                if any(
+                    child.tag.upper() == "OFX"
+                    for child in self.xml.iter()
+                    if child is not self.xml
+                ):
+                    raise StructureError("Nested OFX root")
+                if config.qfx:
+                    check_editor_qfx(self.xml)
             return checked_output(header + "\r\n" + body, config)
         except OfxError:
             raise

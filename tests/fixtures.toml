@@ -142,3 +142,13 @@ sha256 = "8333f1e42d95ebe967712d16dbea64c83bb2330b937b346bb18a15031a64018c"
 source = "ofxparse-0.21"
 purpose = "Contribution source on transfers"
 sha256 = "6bde311e540cc3bd668846805e2a6ff1e1d2f4440c370cf6a04f68d0f2c7faa1"
+
+["zerabooks/bank.qfx"]
+source = "ZeraBooks/bank-statement-formats@ed8f6d49c79420dbe6c443304a7cbfcc85d0a65b (CC BY 4.0, comments removed)"
+purpose = "SGML payroll, check and service fee with different available and ledger balances"
+sha256 = "4656a07adfc39a191e9473409d7ab60d3a8bad93ddcd59940dbc7f7e03dafa71"
+
+["zerabooks/card.ofx"]
+source = "ZeraBooks/bank-statement-formats@ed8f6d49c79420dbe6c443304a7cbfcc85d0a65b (CC BY 4.0, comments removed)"
+purpose = "XML card refunds, interest and negative closing balance"
+sha256 = "c6ab759f5f874dc1866ef182d0842fa9abb080756166959cc359bd6005bb585f"

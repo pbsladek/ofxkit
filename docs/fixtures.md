@@ -17,6 +17,15 @@ Historical examples retain test values such as dates, amounts and merchant
 descriptions. Treat them as development data. The build excludes tests and
 statement files from both distributions.
 
+The two files in `tests/fixtures/zerabooks/` adapt the fictional
+[QFX bank statement](https://github.com/ZeraBooks/bank-statement-formats/blob/ed8f6d49c79420dbe6c443304a7cbfcc85d0a65b/qfx/sample.qfx)
+and [OFX card statement](https://github.com/ZeraBooks/bank-statement-formats/blob/ed8f6d49c79420dbe6c443304a7cbfcc85d0a65b/ofx/example-card-2026-09.ofx)
+by [ZeraBooks](https://github.com/ZeraBooks/bank-statement-formats).
+These fixtures retain the [CC BY 4.0 license](https://creativecommons.org/licenses/by/4.0/).
+We reviewed the plain text, removed explanatory comments and shortened
+the filenames. The invented data is unchanged. Neither example came from
+a customer's account.
+
 The files under `tests/fixtures/synthetic/` are original MIT-licensed examples
 with invented data. The [FDX OFX Work Group](https://financialdataexchange.org/about-fdx/ofx-work-group/)
 publishes the format specifications. The fixtures use invented statements.
@@ -38,6 +47,42 @@ values are invented. The test reuses a security ID to check record identity.
 The QFX tests exercise that portfolio across all seven versions. Property
 tests vary decimal amounts and extension values in SGML and XML.
 
+## What the checks measure
+
+[Corpus tests](../tests/test_corpus.py) specify the least permissive import
+mode that accepts each reviewed file. They compare path, stream, bytes and
+text reads and check amounts in source order, decimal precision, balances,
+positions and discarded counts. The corpus includes deliberately damaged
+data. Its acceptance rate cannot predict how often bank downloads will work.
+
+[Generated cases](../tests/statement_cases.py) exercise choices in the seven
+statement grammars in both OFX and QFX. They include transfer destinations,
+retirement plans, open orders, loan metadata, service listings and rewards.
+The tests compare the element order, hierarchy and text of the model and
+editor exports against their inputs. Other tests remove required children,
+mutate bytes with Hypothesis and check QFX text in several encodings.
+
+Run the same offline checks as CI from the project root.
+
+```sh
+uv run --offline --locked pytest -W error
+uv run --offline --locked python -m scripts.check_statements
+uv run --offline --locked python scripts/check_mutations.py
+```
+
+The statement report counts distinct OFX tag names reachable from the
+supported response root for each version. It requires successful strict
+imports and editor and model round trips. The model denominator excludes
+private sign-on fields. Coverage of a tag does not establish coverage of
+every value, combination or proprietary extension. See the
+[offline schema checks](standards.md#maintaining-the-rules) for independent
+validation. Generated statements are separate from the file inventory.
+
+The mutation check first runs the selected tests on a clean copy, then
+introduces one known regression at a time in temporary copies of the code.
+Each change must fail the designated test. Update the selection when the
+tested implementation changes.
+
 ## Adding a case
 
 1. Write a minimal synthetic example with invented values. Reference an official
@@ -50,9 +95,11 @@ tests vary decimal amounts and extension values in SGML and XML.
 3. After review, run `shasum -a 256 tests/fixtures/synthetic/example.ofx` and
    add an inventory entry for the relative path. Record the source and purpose
    and document reuse terms here. Keep the file's original line endings.
-4. Add an offline test that checks exact values and record counts. Include
+4. Add expected values in `tests/test_corpus.py` and a focused test. Include
    strict and recovery behavior for malformed input. Run `uv run pytest -W error`.
 
-Pytest checks the inventory before collecting tests. The fixture limits apply
+Pytest checks the inventory before collecting tests. It screens raw text
+and decoded XML text for control characters, links and contact patterns.
+Identity and cookie placeholders must be plain text. The fixture limits apply
 to the repository corpus only. They are not runtime safeguards for processing
 arbitrary uploads.
