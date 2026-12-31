@@ -74,8 +74,13 @@ class _Writer(BankingWriter):
             for info in original.findall("acctinfo"):
                 services = []
                 descriptions = set()
+                service_tags = []
                 for item in info:
+                    if not item.tag.endswith("acctinfo"):
+                        continue
+                    service_tags.append(item.tag)
                     if item.tag not in _SERVICES:
+                        services.append(item)
                         continue
                     group_accounts = accounts.pop(slot, [])
                     slot += 1
@@ -99,11 +104,11 @@ class _Writer(BankingWriter):
                 record = self.node(
                     "ACCTINFO",
                     info,
-                    _SERVICES,
+                    tuple(service_tags),
                     DESC=next(iter(descriptions), info.findtext("desc")),
                 )
                 record.extend(services)
-                if any(item.tag.lower().endswith("acctinfo") for item in record):
+                if services:
                     records.append(record)
             group.append(self.node("ACCTINFOTRNRS", response, ACCTINFORS=records))
         return group

@@ -112,3 +112,47 @@ def test_qfx_roundtrip(
     assert parsed.qfx.institution_id == identifier
     assert parsed.qfx.extensions[0].value == value
     assert parsed == report
+
+
+@given(
+    st.binary(max_size=96),
+    st.integers(min_value=0, max_value=100),
+    st.integers(min_value=0, max_value=32),
+    st.booleans(),
+    st.booleans(),
+)
+def test_damaged_statement_bytes(
+    fragment: bytes, percent: int, remove: int, legacy: bool, vendor: bool
+) -> None:
+    from io import BytesIO
+
+    from ofxkit import FileFormat, OfxError, ParseMode, load, validate_data
+
+    from .test_qfx import LEGACY, QFX
+    from .test_standard import BODY, SGML, XML
+
+    source = (LEGACY if legacy else QFX) if vendor else (SGML + BODY if legacy else XML)
+    fmt = FileFormat.QFX if vendor else FileFormat.OFX
+    data = source.encode()
+    pos = len(data) * percent // 100
+    damaged = data[:pos] + fragment + data[pos + remove :]
+    stream = BytesIO(damaged)
+    stream.seek(1)
+    for mode in ParseMode:
+        try:
+            result = loads(damaged, format=fmt, mode=mode)
+        except OfxError as exc:
+            with pytest.raises(OfxError) as other:
+                load(stream, format=fmt, mode=mode)
+            assert other.value.code == exc.code
+            if mode == ParseMode.STRICT:
+                assert not validate_data(damaged, format=fmt).valid
+        else:
+            read = load(stream, format=fmt, mode=mode)
+            assert read == result
+            assert read.diagnostics == result.diagnostics
+            if mode != ParseMode.RECOVER:
+                assert result.is_complete
+            if mode == ParseMode.STRICT:
+                assert validate_data(damaged, format=fmt).valid
+        assert stream.tell() == 1

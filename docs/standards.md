@@ -49,6 +49,14 @@ exceptions below.
   `PendingTransaction` in `OFX_Common.xsd` for field cardinality, and
   `InvestmentTransaction` and `InvestmentBankTransaction` in
   `OFX_Investment.xsd` for trade identifiers and brokerage cash entries.
+  The corresponding list types are `BankTransactionList`,
+  `PendingTransactionList`, `InvestmentTransactionList` and
+  `InvestmentPositionList`. Balance dates belong to `LedgerBalance` or
+  `AvailableBalance` in `OFX_Common.xsd`.
+- OFX 2.3 `OFX_SecuritiesList.xsd` defines `SecurityList` and
+  `GeneralSecurityInfo`. Each security has its own `SECINFO` with a
+  `SECID` of type `SecurityId` from `OFX_Common.xsd`. Compatible imports
+  also accept an unwrapped `SECINFO` or a direct `UNIQUEID` field.
 - A decimal may have a sign and a decimal point or comma. The 32-character
   limit includes punctuation. Group separators and exponents are invalid.
   The writer uses fixed-point notation and rejects unsupported precision.
@@ -84,7 +92,9 @@ aggregate. This keeps nested content such as `PAYEE`, repeated `IMAGEDATA`,
 A list is rebuilt from its current records. Deleted and discarded entries stay
 out. A structured payee keeps its address when the name changes. Clearing its
 name removes the entire payee. Services sharing an account listing must agree
-on the description.
+on the description. Listings keep the original order of modeled and
+retained services, including the repeating service choice in OFX 2.3
+`OFX_Common.xsd` type `AccountInfo`.
 
 This preserves statement data across edits. Serialization normalizes headers,
 indentation, dates and decimal spelling. Comments, lexical formatting, rejected
@@ -114,9 +124,13 @@ statement, transaction, balance and investment aggregates. See
 [`_qfx.py`](../src/ofxkit/_qfx.py) for the allowed parents.
 An extension can hold text or child elements. Attributes, mixed content
 and embedded credential fields are rejected in strict QFX mode.
+The compatible QFX editor also checks for embedded credentials and
+conflicting sign-on identifiers when opening and saving a document.
 `report.qfx.extensions` records each original element's name, parent path,
 zero-based sibling index, value and children. The snapshot stays unchanged
 when you edit the report. Retained elements follow their records on export.
+The SGML writer uses explicit closing tags inside Intuit extensions so a
+single name can represent both a text value and an aggregate.
 
 ## Recovery and diagnostics
 
@@ -125,6 +139,7 @@ before XML and some missing end tags. For byte input the reader can recover
 UTF-8 mislabeled as a legacy encoding and Windows-1252 in undeclared legacy
 SGML. Review the text after an encoding repair. Arbitrary malformed markup
 has no lossless guarantee. Input size and declaration checks always apply.
+A misplaced XML declaration fails before fallback parsing in every mode.
 
 `report.diagnostics` contains value-free diagnostics. The editor exposes reader
 issues on `document.diagnostics`. An error can indicate a retained duplicate
@@ -170,6 +185,19 @@ debt security definition in the specification takes precedence over the DTD
 annotation. The investment amount sign rules also come from the specification.
 The audit excludes unsupported message sets and encrypted contact data.
 
-For an independent XML check, follow the [offline extraction instructions](../references/ofx/README.md)
-and use a synthetic statement with the matching schema version. The test
-suite and packaged validator do not require xmllint or network access.
+With the [verified archives](../references/ofx/README.md) and `xmllint`
+installed, run the additional checks locally.
+
+```sh
+uv run --offline --locked python -m scripts.check_statements --references
+```
+
+The command verifies and extracts the archives into a temporary directory,
+audits the rules and generates statements from the audited DTD and XSD
+sequences. It uses the supported message wrappers and packaged scalar
+constraints. For SGML, it checks round trips with the DTD-audited rules.
+For XML, it also checks editor and model output with the matching XSD
+using `xmllint --nonet`. It removes Intuit extensions from the XML copy
+for XSD validation and requires rejection of a missing balance amount.
+This optional check keeps the official files local. CI uses the packaged
+rules without downloads.

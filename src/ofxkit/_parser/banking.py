@@ -5,7 +5,7 @@ from .._codec.decimals import parse_decimal
 from .._context import ParseContext
 from .._preservation import retain, statement_template
 from ..enums import AccountKind, BankAccountType, CorrectionAction, TransactionType
-from ..exceptions import ParseError, StructureError
+from ..exceptions import ParseError
 from ..models import (
     BankAccountRef,
     BankStatement,
@@ -18,7 +18,6 @@ from ..models import (
 from .values import (
     InvalidTransactionAmount,
     check_account_fields,
-    check_singletons,
     date_field,
     entries,
     first,
@@ -78,25 +77,67 @@ _POSTED_FIELDS = frozenset(
 )
 _PENDING_FIELDS = frozenset(("trnamt", "dttran", "trntype", "name", "dtexpire"))
 _OPTIONAL_FIELDS = frozenset(
-    ("memo", "memo2", "currency", "origcurrency", "refnum", "dtuser", "dtavail")
+    (
+        "memo",
+        "memo2",
+        "refnum",
+        "extdname",
+        "dtuser",
+        "dtavail",
+        "srvrtid",
+        "srvrtid2",
+        "payeeid",
+        "payeeid2",
+        "checknum",
+        "chknum",
+        "sic",
+    )
 )
+_CURRENCY_FIELDS = frozenset(("currate", "cursym"))
+_PAYEE_FIELDS = frozenset(("name",))
+_COMPATIBLE_POSTED = _POSTED_FIELDS | _OPTIONAL_FIELDS
+_COMPATIBLE_PENDING = _PENDING_FIELDS | _OPTIONAL_FIELDS
+
+
+def _check_metadata(node: Element, fields: dict[str, Element]) -> None:
+    for name in ("memo", "srvrtid", "payeeid"):
+        if name in fields and name + "2" in fields:
+            raise ParseError(f"Ambiguous transaction {name}")
+    payees = [item for item in node if item.tag in ("name", "payee", "payee2")]
+    if len(payees) > 1 or (payees and payees[0].tag == "name" and len(payees[0])):
+        raise ParseError("Ambiguous transaction payee")
+    if payees and payees[0].tag != "name":
+        _transaction_fields(payees[0], _PAYEE_FIELDS)
+    currencies = [
+        item for item in node.iter() if item.tag in ("currency", "origcurrency")
+    ]
+    if len(currencies) > 1 or (currencies and currencies[0] not in node):
+        raise ParseError("Ambiguous transaction currency")
+    if currencies:
+        _transaction_fields(currencies[0], _CURRENCY_FIELDS)
 
 
 def _transaction_fields(node: Element, names: frozenset[str]) -> dict[str, Element]:
-    required: dict[str, Element] = {}
+    fields: dict[str, Element] = {}
     for field in node.iter():
         if field.tag in names:
-            if field.tag in required or field not in node or len(field):
+            if (
+                field.tag in fields
+                or field not in node
+                or (len(field) and field.tag not in ("memo", "memo2"))
+            ):
                 raise ParseError(f"Ambiguous transaction {field.tag}")
-            required[field.tag] = field
-    return required
+            fields[field.tag] = field
+    return fields
 
 
 def parse_transaction(node: Element, options: ParseContext) -> BankTransaction:
-    required = _transaction_fields(node, _POSTED_FIELDS)
+    fields = _transaction_fields(
+        node, _POSTED_FIELDS if options.strict else _COMPATIBLE_POSTED
+    )
     if not options.strict:
-        check_singletons(node, _OPTIONAL_FIELDS)
-    amount = required.get("trnamt")
+        _check_metadata(node, fields)
+    amount = fields.get("trnamt")
     if amount is None:
         raise InvalidTransactionAmount("Missing Transaction Amount")
     try:
@@ -162,8 +203,8 @@ def parse_transaction(node: Element, options: ParseContext) -> BankTransaction:
 
 def _pending(node: Element, options: ParseContext) -> PendingTransaction:
     if not options.strict:
-        _transaction_fields(node, _PENDING_FIELDS)
-        check_singletons(node, _OPTIONAL_FIELDS)
+        fields = _transaction_fields(node, _COMPATIBLE_PENDING)
+        _check_metadata(node, fields)
     kind = text(node, "trntype")
     payee = text(node, "name")
     date = date_field(node, "dttran", options)
@@ -194,19 +235,17 @@ def parse_statement(node: Element, options: ParseContext) -> BankStatement:
         options.warn("Empty currency definition", "curdef")
     pending = node.find("banktranlistp")
     pending_entries = pending.findall("stmttrnp") if pending is not None else []
-    if not options.strict and (
-        first(pending, "stmttrn") is not None
-        or pending_entries != list(node.iter("stmttrnp"))
-    ):
-        raise StructureError("Ambiguous BANKTRANLISTP contents")
-    ledger = first(node, "ledgerbal")
-    available = first(node, "availbal")
+    posted = next(node.iterfind("banktranlist"), node)
+    ledger = node.find("ledgerbal")
+    available = node.find("availbal")
 
     return retain(
         BankStatement(
             currency=currency,
-            start_date=date_field(node, "dtstart", options, optional=True),
-            end_date=date_field(node, "dtend", options, optional=True),
+            start_date=date_field(
+                posted.find("dtstart"), "dtstart", options, optional=True
+            ),
+            end_date=date_field(posted.find("dtend"), "dtend", options, optional=True),
             pending_as_of=date_field(pending, "dtasof", options, optional=True),
             pending_transactions=entries(pending_entries, _pending, options),
             balance=number(ledger, "balamt", options),
@@ -215,7 +254,9 @@ def parse_statement(node: Element, options: ParseContext) -> BankStatement:
             available_balance_date=date_field(
                 available, "dtasof", options, optional=True
             ),
-            transactions=entries(node.iter("stmttrn"), parse_transaction, options),
+            transactions=entries(
+                posted.iterfind("stmttrn"), parse_transaction, options
+            ),
         ),
         statement_template(node, "stmttrn", "stmttrnp"),
     )

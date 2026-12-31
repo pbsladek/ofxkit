@@ -147,7 +147,7 @@ class BankingWriter(Builder):
             self.node(
                 name, child(statement._source, name.lower()), BALAMT=amount, DTASOF=date
             )
-            if amount is not None
+            if amount is not None or date is not None
             else None
         )
 

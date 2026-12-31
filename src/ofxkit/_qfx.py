@@ -47,7 +47,8 @@ _NAME = re.compile(r"[A-Z_][A-Z0-9_.-]*")
 
 
 def identifier(parent: Element, name: str) -> str | None:
-    matches = parent.findall(name)
+    key = name.upper()
+    matches = [item for item in parent if item.tag.upper() == key]
     if not matches:
         return None
     if (
@@ -85,6 +86,32 @@ def check_institution(
     if diagnostics is None:
         raise ParseError("QFX export requires INTU.BID", code="MISSING_INSTITUTION_ID")
     diagnostics.append(Diagnostic(code="MISSING_INSTITUTION_ID"))
+
+
+def check_editor_qfx(
+    root: Element, diagnostics: list[Diagnostic] | None = None
+) -> None:
+    signons = [
+        node
+        for group in root
+        if group.tag.upper() == "SIGNONMSGSRSV1"
+        for node in group
+        if node.tag.upper() == "SONRS"
+    ]
+    if len(signons) > 1:
+        raise ParseError("Ambiguous sign-on response")
+    if signons:
+        signon = signons[0]
+        identifier(signon, "INTU.USERID")
+        institutions = [item for item in signon if item.tag.upper() == "FI"]
+        if len(institutions) > 1:
+            raise ParseError("Ambiguous financial institution")
+        if institutions:
+            identifier(institutions[0], "FID")
+    for node in root.iter():
+        if node.tag.upper().startswith("INTU."):
+            _check_credentials(node)
+    check_institution(root, diagnostics)
 
 
 def validate_qfx(

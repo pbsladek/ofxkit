@@ -19,7 +19,7 @@ from ofxkit import (
 from ofxkit._codec.dates import parse_date
 from ofxkit._codec.reader import OfxFile, OfxPreprocessedFile, parse_tree
 from ofxkit._context import ParseContext, ReadOptions
-from ofxkit._parser.banking import parse_statement, parse_transaction
+from ofxkit._parser.banking import parse_transaction
 from ofxkit.enums import ParseMode
 
 from .support import open_file
@@ -375,10 +375,11 @@ class TestParseStatement(TestCase):
  </STMTRS>
 </STMTTRNRS>
         """
-        statement = parse_statement(
-            require_tag(input, "stmttrnrs"),
-            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
-        )
+        report = loads("<OFX>" + input + "</OFX>", mode="compatible")
+        (account,) = report.accounts
+        statement = account.statement
+        assert isinstance(statement, BankStatement)
+        self.assertEqual(account.response.transaction_id, "20090523122017")
         self.assertEqual(date(2009, 4, 1), statement.start_date)
         self.assertEqual(datetime(2009, 5, 23, 12, 20, 17), statement.end_date)
         self.assertEqual(1, len(statement.transactions))
@@ -428,10 +429,11 @@ class TestParseStatement(TestCase):
  </STMTRS>
 </STMTTRNRS>
         """
-        statement = parse_statement(
-            require_tag(input, "stmttrnrs"),
-            ParseContext(ReadOptions(mode=ParseMode.COMPATIBLE)),
-        )
+        report = loads("<OFX>" + input + "</OFX>", mode="compatible")
+        (account,) = report.accounts
+        statement = account.statement
+        assert isinstance(statement, BankStatement)
+        self.assertEqual(account.response.transaction_id, "20090523122017")
         self.assertEqual(None, statement.start_date)
         self.assertEqual(None, statement.end_date)
         self.assertEqual(1, len(statement.transactions))
@@ -931,16 +933,21 @@ class TestEmptyTagsOFXv102(TestCase):
             # Bank-generated OFX uses org name in bankid field
             self.assertEqual(account.routing_number, "NPBS")
 
-    def testMissingTransactionHeader(self) -> None:
+    def test_missing_transaction_identifier(self) -> None:
         with open_file("ofx-v102-empty-tags.ofx") as f:
             ofx = load(f, mode="recover")
 
         assert isinstance(ofx.accounts[0].statement, BankStatement)
-        self.assertTrue(
-            next(
-                d.message for d in ofx.diagnostics if d.code == "INVALID_FIELD"
-            ).startswith("Empty currency definition")
+        self.assertEqual(
+            [d.tag for d in ofx.diagnostics if d.code == "INVALID_FIELD"],
+            ["curdef", "balamt"],
         )
+        (issue,) = [d for d in ofx.diagnostics if d.action == "discarded"]
+        self.assertEqual(
+            (issue.tag, issue.entry_index, issue.message),
+            ("stmttrn", 0, "Missing FIT id"),
+        )
+        self.assertEqual(ofx.accounts[0].statement.transactions, [])
 
 
 class TestSuncorpBankStatement(TestCase):
@@ -1073,7 +1080,9 @@ class TestGracefulFailures(TestCase):
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/date_missing.ofx") as f:
-            self.assertRaises(ParseError, load, f, mode="compatible")
+            self.assertRaisesRegex(
+                ParseError, "Missing Transaction Date", load, f, mode="compatible"
+            )
 
     def testDecimalConversionError(self) -> None:
         """The test file contains a transaction that has a poorly formatted
@@ -1088,7 +1097,9 @@ class TestGracefulFailures(TestCase):
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/decimal_error.ofx") as f:
-            self.assertRaises(ParseError, load, f, mode="compatible")
+            self.assertRaisesRegex(
+                ParseError, "Invalid Transaction Amount", load, f, mode="compatible"
+            )
 
     def testEmptyBalance(self) -> None:
         """The test file contains empty or blank strings in the balance
@@ -1105,7 +1116,9 @@ class TestGracefulFailures(TestCase):
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/empty_balance.ofx") as f:
-            self.assertRaises(ParseError, load, f, mode="compatible")
+            self.assertRaisesRegex(
+                ParseError, "Invalid balamt amount", load, f, mode="compatible"
+            )
 
     def testErrorInTransactionList(self) -> None:
         """There is an error in the transaction list."""

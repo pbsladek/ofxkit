@@ -258,3 +258,141 @@ def test_source_account_must_match_its_statement(source: str) -> None:
     for mode in ("compatible", "recover"):
         with pytest.raises(StructureError, match="source account"):
             loads(source, mode=mode)
+
+
+@pytest.mark.parametrize(
+    "source, tag",
+    [
+        (
+            XML.replace(
+                ENTRY,
+                ENTRY.replace("</STMTTRN>", ENTRY.replace("001", "009") + "</STMTTRN>"),
+                1,
+            ),
+            "BANKTRANLIST",
+        ),
+        (
+            XML.replace(TRANSACTIONS, TRANSACTIONS + ENTRY.replace("001", "009"), 1),
+            "BANKTRANLIST",
+        ),
+        (
+            XML.replace(TRANSACTIONS, "<EXTRA>" + TRANSACTIONS + "</EXTRA>", 1),
+            "BANKTRANLIST",
+        ),
+        (XML.replace(ENTRY, "<OTHER>" + ENTRY + "</OTHER>", 1), "BANKTRANLIST"),
+        (INVESTMENT.replace(CASH, "<OTHER>" + CASH + "</OTHER>"), "INVTRANLIST"),
+        (INVESTMENT.replace(TRADES, "<OTHER>" + TRADES + "</OTHER>"), "INVTRANLIST"),
+        (INVESTMENT.replace(CASH, "<POSSTOCK/>" + CASH), "INVPOSLIST"),
+        (XML.replace(ENTRY, CASH, 1), "INVTRANLIST"),
+        (INVESTMENT.replace(CASH, CASH + "<BUYMF><SELLMF/></BUYMF>"), "INVTRANLIST"),
+    ],
+    ids=[
+        "nested-payment",
+        "mixed-posted",
+        "nested-bank-list",
+        "hidden-posted",
+        "hidden-cash",
+        "nested-trade-list",
+        "position-in-trades",
+        "cash-in-bank",
+        "nested-trades",
+    ],
+)
+def test_misplaced_entries_are_never_counted_or_silently_ignored(
+    source: str, tag: str
+) -> None:
+    for mode in ("compatible", "recover"):
+        with pytest.raises(StructureError, match=tag):
+            loads(source, mode=mode)
+
+
+def test_unwrapped_posted_entries_remain_supported() -> None:
+    source = XML.replace(TRANSACTIONS, ENTRY + ENTRY.replace("001", "009"), 1)
+    for mode in ("compatible", "recover"):
+        report = loads(source, mode=mode)
+        assert [
+            (account.account_id, t.fitid) for account, t in report.iter_transactions()
+        ] == [("01", "001"), ("01", "009"), ("02", "001")]
+        assert report.diagnostics == ()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "<NAME>one</NAME><NAME>two</NAME>",
+        "<NAME>one<OTHER>two</OTHER></NAME>",
+        "<PAYEE><NAME>one</NAME><NAME>two</NAME></PAYEE>",
+        "<NAME>one</NAME><PAYEE><NAME>two</NAME></PAYEE>",
+        "<MEMO>one</MEMO><MEMO2>two</MEMO2>",
+        "<EXTRA><MEMO>wrong</MEMO></EXTRA>",
+        "<EXTRA><MEMO>wrong</MEMO></EXTRA><MEMO>right</MEMO>",
+        "<EXTRA><DTUSER>20260402</DTUSER></EXTRA>",
+        "<CHECKNUM>01</CHECKNUM><CHECKNUM>02</CHECKNUM>",
+        "<CURRENCY><CURRATE>1.25</CURRATE><CURSYM>EUR</CURSYM><CURSYM>USD</CURSYM></CURRENCY>",
+        "<CURRENCY><CURRATE>1.25</CURRATE><CURSYM>EUR</CURSYM></CURRENCY><ORIGCURRENCY><CURRATE>1</CURRATE><CURSYM>USD</CURSYM></ORIGCURRENCY>",
+    ],
+    ids=[
+        "names",
+        "name-content",
+        "structured-names",
+        "mixed-payee",
+        "legacy-memo",
+        "nested-memo",
+        "nested-and-direct-memo",
+        "nested-date",
+        "check-numbers",
+        "currency-symbols",
+        "currency-choice",
+    ],
+)
+def test_ambiguous_transaction_metadata_cannot_change_payment_details(bad: str) -> None:
+    broken = ENTRY.replace("001", "002").replace("<NAME>A &amp; B</NAME>", bad)
+    source = XML.replace(ENTRY, broken + ENTRY, 1)
+    with pytest.raises(ParseError, match="Ambiguous"):
+        loads(source, mode="compatible")
+    recovered = loads(source, mode="recover")
+    (issue,) = recovered.diagnostics
+    assert (issue.action, issue.account_index, issue.entry_index, issue.tag) == (
+        "discarded",
+        0,
+        0,
+        "stmttrn",
+    )
+    assert recovered.accounts == loads(XML).accounts
+    assert [
+        n.text
+        for n in ET.fromstring(dumps(recovered, allow_data_loss=True)).findall(
+            ".//FITID"
+        )
+    ] == ["001", "001"]
+
+
+@pytest.mark.parametrize("tag", ["DTSTART", "DTEND", "DTASOF"])
+def test_repeated_statement_dates_are_not_selected_arbitrarily(tag: str) -> None:
+    end = f"</{tag}>"
+    source = XML.replace(end, end + f"<{tag}>20260407{end}", 1)
+    for mode in ("compatible", "recover"):
+        with pytest.raises(StructureError, match=tag):
+            loads(source, mode=mode)
+
+
+@pytest.mark.parametrize(
+    "statement,field,tag",
+    [
+        (XML, "<CURDEF>USD</CURDEF>", "CURDEF"),
+        (XML, LEDGER, "LEDGERBAL"),
+        (XML, "<DTSTART>20260401</DTSTART>", "DTSTART"),
+        (XML, "<DTASOF>20260403</DTASOF>", "DTASOF"),
+        (XML, "<BALAMT>0</BALAMT>", "BALAMT"),
+        (INVESTMENT, "<DTEND>20260403</DTEND>", "DTEND"),
+    ],
+    ids=["currency", "ledger", "start", "balance-date", "balance-amount", "trade-end"],
+)
+def test_statement_fields_are_not_borrowed_from_unrelated_children(
+    statement: str, field: str, tag: str
+) -> None:
+    misplaced = statement.replace(field, f"<OTHER>{field}</OTHER>", 1)
+    assert misplaced != statement
+    for mode in ("compatible", "recover"):
+        with pytest.raises(StructureError, match=tag):
+            loads(misplaced, mode=mode)

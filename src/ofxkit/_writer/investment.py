@@ -12,6 +12,18 @@ from ..models import (
 )
 from .wire import Builder, Value, child
 
+_FLAT_ID = ("uniqueid", "uniqueidtype")
+_FLAT_TRADE = _FLAT_ID + (
+    "fitid",
+    "srvrtid",
+    "srvrtid2",
+    "dttrade",
+    "dtsettle",
+    "memo",
+    "memo2",
+    "reversalfitid",
+)
+
 
 def _id(b: Builder, identifier: SecurityId | None) -> Element | None:
     if identifier is None:
@@ -33,9 +45,12 @@ def trade(b: Builder, entry: InvestmentTransaction) -> Element:
     )
     body = child(source, wrapper.lower()) if wrapper else source
     legacy_reversal = b.version == "160" and wrapper is not None
+    original = child(body, "invtran")
+    if wrapper and original is None:
+        original = child(source, "invtran")
     header = b.node(
         "INVTRAN",
-        child(body, "invtran"),
+        original,
         FITID=entry.fitid,
         SRVRTID=entry.server_id,
         DTTRADE=entry.trade_date,
@@ -71,6 +86,7 @@ def trade(b: Builder, entry: InvestmentTransaction) -> Element:
         "NUMERATOR": entry.numerator,
         "DENOMINATOR": entry.denominator,
     }
+    omit: tuple[str, ...] = _FLAT_TRADE
     if wrapper:
         if legacy_reversal:
             fields["REVERSALFITID"] = entry.reversal_fitid
@@ -79,8 +95,9 @@ def trade(b: Builder, entry: InvestmentTransaction) -> Element:
             for key in field_order(wrapper, b.version)
             if key in fields
         }
-        fields[wrapper] = b.node(wrapper, body, **inner)
-    return b.node(kind.upper(), source, **fields)
+        fields[wrapper] = b.node(wrapper, body, _FLAT_TRADE, **inner)
+        omit += tuple(key.lower() for key in inner)
+    return b.node(kind.upper(), source, omit, **fields)
 
 
 def _position(b: Builder, position: Position) -> Element:
@@ -91,6 +108,7 @@ def _position(b: Builder, position: Position) -> Element:
     details = b.node(
         "INVPOS",
         child(source, "invpos"),
+        _FLAT_ID,
         SECID=_id(b, position.security_id),
         HELDINACCT=position.held_in_account,
         POSTYPE=position.position_type,
@@ -103,6 +121,7 @@ def _position(b: Builder, position: Position) -> Element:
         kind.upper(),
         source,
         (
+            *_FLAT_ID,
             "secid",
             "heldinacct",
             "postype",
@@ -181,6 +200,7 @@ def _security(b: Builder, item: Security) -> Element:
     info = b.node(
         "SECINFO",
         child(item._source, "secinfo"),
+        _FLAT_ID,
         SECID=_id(b, item.id),
         SECNAME=item.name,
         TICKER=item.ticker,

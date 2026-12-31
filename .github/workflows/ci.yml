@@ -37,6 +37,10 @@ jobs:
           uv run --offline --locked coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
           uv run --offline --locked coverage json
           uv run --offline --locked python scripts/check_coverage.py
+          uv run --offline --locked python -m scripts.check_statements >> "$GITHUB_STEP_SUMMARY"
+      - name: Check targeted mutations
+        if: matrix.python == '3.14'
+        run: uv run --offline --locked python scripts/check_mutations.py
       - name: Record synthetic benchmark
         run: uv run --offline --locked python scripts/benchmark.py >> "$GITHUB_STEP_SUMMARY"
       - name: Verify distributions and consumer types

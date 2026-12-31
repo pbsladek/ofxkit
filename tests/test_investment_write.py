@@ -333,3 +333,140 @@ def test_unrelated_nested_account_is_never_the_brokerage_source() -> None:
         mode="compatible",
     )
     assert report.accounts[0].account_id is None
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("missing-id", "UNIQUEID"),
+        ("duplicate-id", "UNIQUEID"),
+        ("duplicate-info", "SECINFO"),
+        ("missing-info", "SECINFO"),
+        ("invalid-price", "strikeprice"),
+    ],
+)
+def test_invalid_security_requires_explicit_recovery(change: str, reason: str) -> None:
+    from ofxkit import SerializationError
+
+    original = portfolio("230")
+    source = dumps(original)
+    start = source.index("<OPTINFO>")
+    end = source.index("</OPTINFO>", start)
+    option = source[start:end]
+    info = option[
+        option.index("<SECINFO>") : option.index("</SECINFO>") + len("</SECINFO>")
+    ]
+    uid = "<UNIQUEID>000001</UNIQUEID>"
+    if change == "missing-id":
+        bad = option.replace(uid, "")
+    elif change == "duplicate-id":
+        bad = option.replace(uid, uid + "<UNIQUEID>000002</UNIQUEID>")
+    elif change == "duplicate-info":
+        bad = option.replace(info, info + info)
+    elif change == "missing-info":
+        bad = option.replace(info, "")
+    else:
+        bad = option.replace(
+            "<STRIKEPRICE>1</STRIKEPRICE>", "<STRIKEPRICE>oops</STRIKEPRICE>"
+        )
+    assert bad != option
+    broken = source[:start] + bad + source[end:]
+    with pytest.raises(ParseError, match=reason):
+        loads(broken, mode="compatible")
+    recovered = loads(broken, mode="recover")
+    (issue,) = recovered.diagnostics
+    assert (issue.code, issue.tag, issue.entry_index, issue.account_index) == (
+        "DISCARDED_ENTRY",
+        "optinfo",
+        2,
+        None,
+    )
+    assert recovered.securities == original.securities[:2] + original.securities[3:]
+    assert recovered.accounts == original.accounts
+    assert not recovered.is_complete and recovered.discarded_count == 1
+    with pytest.raises(SerializationError) as caught:
+        dumps(recovered)
+    assert caught.value.code == "INCOMPLETE_REPORT"
+    output = dumps(recovered, allow_data_loss=True)
+    assert [n.text for n in ET.fromstring(output).findall(".//SECINFO/TICKER")] == [
+        "STOCK",
+        "DEBT",
+        "OTHER",
+        "MF",
+    ]
+    assert loads(output).securities == recovered.securities
+
+
+def test_legacy_security_forms_keep_source_order() -> None:
+    a = "<SECINFO><UNIQUEID>001</UNIQUEID><TICKER>A</TICKER></SECINFO>"
+    b = "<SECINFO><UNIQUEID>002</UNIQUEID><TICKER>B</TICKER></SECINFO>"
+    source = f"<OFX><SECLIST><STOCKINFO>{a}</STOCKINFO>{b}</SECLIST></OFX>"
+    report = loads(source, mode="compatible")
+    assert [(s.id.value, s.ticker) for s in report.securities] == [
+        ("001", "A"),
+        ("002", "B"),
+    ]
+    assert (
+        loads(dumps(report, mode="compatible"), mode="compatible").securities
+        == report.securities
+    )
+
+
+@pytest.mark.parametrize("kind", ["BUYMF", "SELLMF", "TRANSFER"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_flattened_trade_fields_move_once_and_follow_edits(
+    kind: str, wrapped: bool
+) -> None:
+    fields = "<FITID>001</FITID><DTTRADE>20260402</DTTRADE><MEMO>old</MEMO>"
+    if wrapped:
+        fields = f"<INVTRAN>{fields}<INTU.EXTRA>retained</INTU.EXTRA></INVTRAN>"
+    trade = f"<{kind}>{fields}<UNIQUEID>01</UNIQUEID><UNITS>3</UNITS></{kind}>"
+    source = f"<OFX><INVSTMTRS><INVTRANLIST>{trade}</INVTRANLIST></INVSTMTRS></OFX>"
+    report = loads(source, mode="compatible")
+    entry = next(report.iter_investment_transactions())[1]
+    assert entry.fitid == "001" and entry.units == 3
+    entry.units = Decimal("4.25")
+    entry.fitid = "002"
+    entry.memo = None
+    data = dumps(report, mode="compatible")
+    for name in ("INVTRAN", "FITID", "DTTRADE", "UNITS", "UNIQUEID"):
+        assert data.count(f"<{name}>") == 1
+    assert "<FITID>002" in data and "<UNITS>4.25" in data and "<MEMO>" not in data
+    if wrapped:
+        assert data.count("<INTU.EXTRA>retained") == 1
+    assert loads(data, mode="compatible").accounts == report.accounts
+
+
+@pytest.mark.parametrize("tag", ["BUYOTHER", "POSSTOCK"])
+@pytest.mark.parametrize("field", ["SECID", "UNIQUEID", "UNIQUEIDTYPE"])
+def test_security_reference_must_be_unambiguous(tag: str, field: str) -> None:
+    original = portfolio("230")
+    source = dumps(original)
+    start = source.index(f"<{field}>", source.index(f"<{tag}>"))
+    end = source.index(f"</{field}>", start) + len(field) + 3
+    broken = source[:end] + source[start:end] + source[end:]
+    with pytest.raises(ParseError, match=field):
+        loads(broken, mode="compatible")
+    recovered = loads(broken, mode="recover")
+    (issue,) = recovered.diagnostics
+    assert (issue.tag, issue.entry_index, issue.action) == (tag.lower(), 0, "discarded")
+    (plan,) = original.investment_accounts
+    assert plan.statement is not None
+    if tag == "BUYOTHER":
+        plan.statement.transactions.pop(0)
+    else:
+        plan.statement.positions.pop(0)
+    assert recovered.accounts == original.accounts
+    assert loads(dumps(recovered, allow_data_loss=True)).accounts == original.accounts
+
+
+def test_unwrapped_position_identifier_is_replaced_once() -> None:
+    source = "<OFX><INVSTMTRS><POSMF><UNIQUEID>001</UNIQUEID><UNIQUEIDTYPE>OTHER</UNIQUEIDTYPE></POSMF></INVSTMTRS></OFX>"
+    report = loads(source, mode="compatible")
+    _, position = next(report.iter_positions())
+    assert position.security_id == SecurityId(value="001", type="OTHER")
+    position.security_id = FUND
+    wire = dumps(report, mode="compatible")
+    assert wire.count("<UNIQUEID>") == wire.count("<UNIQUEIDTYPE>") == 1
+    assert "<UNIQUEID>000001" in wire
+    assert loads(wire, mode="compatible").accounts == report.accounts

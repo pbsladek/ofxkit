@@ -527,3 +527,13 @@ def test_custom_date_fallback_and_failure() -> None:
     assert statement.transactions[0].posted_date == date(2024, 2, 10)
     with pytest.raises(ParseError, match="dtposted"):
         loads(bank(date="310224"), mode="compatible", date_format="%d%m%y")
+
+
+@pytest.mark.parametrize("prefix", ["<", "<!--prefix-->", '<?xml version="1.0"?>'])
+def test_misplaced_xml_declaration_fails_before_markup_recovery(prefix: str) -> None:
+    for mode in ("compatible", "recover"):
+        with pytest.raises(StructureError, match="Misplaced XML declaration"):
+            loads(prefix + XML, mode=mode)
+    assert loads(
+        XML.replace("A &amp; B", "<![CDATA[<?xml version='1.0'?>]]>"), mode="compatible"
+    ).accounts

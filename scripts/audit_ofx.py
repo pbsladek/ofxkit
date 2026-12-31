@@ -1,12 +1,17 @@
 """Compare the packaged statement rules with verified local FDX archives."""
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from ofx_references import unpack, verify
+if TYPE_CHECKING or __package__:
+    from .ofx_references import unpack, verify
+else:
+    from ofx_references import unpack, verify
 
 from ofxkit._validation.rules import _NAME, _select, _tables
 
@@ -76,7 +81,7 @@ def _scalar(node: ET.Element) -> str:
     ) + size
 
 
-def _xml(directory: Path, version: str) -> int:
+def _xml(directory: Path, version: str, grammar: dict[str, str]) -> int:
     types: dict[str, ET.Element] = {}
     for path in directory.glob("*.xsd"):
         if "Tax" in path.name or (
@@ -132,7 +137,8 @@ def _xml(directory: Path, version: str) -> int:
             if node.tag == "simpleType":
                 _check(version, name, _scalar(node), "values")
             else:
-                _check(version, name, _simplify(sequence(name, node)), "children")
+                grammar[name] = _simplify(sequence(name, node))
+                _check(version, name, grammar[name], "children")
             checked.add(name)
     return len(checked)
 
@@ -184,7 +190,7 @@ def _legacy_value(version: str, name: str, code: str, types: dict[str, str]) -> 
             raise SystemExit(f"Unexpected {version} scalar rule for {name}")
 
 
-def _dtd(directory: Path, version: str) -> int:
+def _dtd(directory: Path, version: str, grammar: dict[str, str]) -> int:
     raw = "\n".join(
         p.read_text(encoding="latin1")
         for p in directory.iterdir()
@@ -227,11 +233,19 @@ def _dtd(directory: Path, version: str) -> int:
                 body = re.sub(r"%(\w+);?", lambda m: macros[m[1]], body)
             rule = _simplify(re.sub(r"\s+", "", body).replace(",", " "))
             _check(version, name, rule, "children")
+        grammar[name] = rule
         pending.update(set(_NAME.findall(rule)) - checked)
     return len(checked)
 
 
-def main() -> None:
+def audit(directory: Path, version: str) -> dict[str, str]:
+    grammar: dict[str, str] = {}
+    count = (_dtd if version.startswith("1") else _xml)(directory, version, grammar)
+    print(f"OFX {version} checked {count} reachable definitions")
+    return grammar
+
+
+def references() -> Iterator[tuple[str, Path]]:
     with TemporaryDirectory() as tmp:
         for path in verify():
             if path.suffix != ".zip":
@@ -241,8 +255,12 @@ def main() -> None:
             with ZipFile(path) as archive:
                 unpack(archive, directory)
             version = directory.name.replace(".", "").ljust(3, "0")
-            count = (_dtd if version.startswith("1") else _xml)(directory, version)
-            print(f"OFX {version} checked {count} reachable definitions")
+            yield version, directory
+
+
+def main() -> None:
+    for version, directory in references():
+        audit(directory, version)
 
 
 if __name__ == "__main__":

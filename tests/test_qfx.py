@@ -21,6 +21,7 @@ from ofxkit import (
 )
 from ofxkit._codec import reader
 from ofxkit.editor import Editor
+from ofxkit.enums import WriteMode
 
 from .support import FIXTURES, bank
 from .test_investment_write import portfolio
@@ -36,11 +37,11 @@ DUPLICATE = QFX.replace(
 
 
 def test_compatibility_diagnostics() -> None:
-    report = loads(DUPLICATE, mode="compatible")
+    report = loads(DUPLICATE, format="qfx", mode="compatible")
     assert any(
         d.code == "DUPLICATE_FITID" and d.entry_index == 1 for d in report.diagnostics
     )
-    assert loads(LEGACY, mode="compatible").diagnostics == ()
+    assert loads(LEGACY, format="qfx", mode="compatible").diagnostics == ()
 
 
 def test_null_is_not_a_monetary_zero() -> None:
@@ -61,7 +62,7 @@ def test_zero_posted_date_has_a_diagnostic() -> None:
 def test_vendor_subtree_cannot_supply_standard_fields() -> None:
     extra = "<INTU.EXTRA><NAME>hidden</NAME><INTU.BID>hidden</INTU.BID><TRNAMT>89</TRNAMT></INTU.EXTRA>"
     source = QFX.replace("<NAME>", extra + "<NAME>").replace(BID, extra + BID)
-    report = loads(source, mode="compatible")
+    report = loads(source, format="qfx", mode="compatible")
     assert report.signon and report.signon.intuit_id == "00010"
     statement = report.accounts[0].statement
     assert isinstance(statement, BankStatement)
@@ -76,7 +77,7 @@ def test_ambiguous_identifiers() -> None:
 
 def test_institution_extension() -> None:
     source = QFX.replace("</FI>", "<INTU.TEST>value</INTU.TEST></FI>")
-    report = loads(source, mode="compatible")
+    report = loads(source, format="qfx", mode="compatible")
     assert (
         ET.fromstring(dumps(report, mode="compatible")).findtext(".//FI/INTU.TEST")
         == "value"
@@ -105,19 +106,25 @@ def test_qfx_profile(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "source",
+    "source,code,reason",
     [
-        DUPLICATE,
-        QFX.replace("-1.25", "null"),
-        QFX.replace("20260402123456.123[-5:EST]", "00000000"),
-        QFX.replace(BID, BID + BID),
-        QFX.replace(BID, "<UNKNOWN>bad</UNKNOWN>"),
-        LEGACY.replace("DEBIT", "invalid"),
+        (DUPLICATE, "DUPLICATE_FITID", "FITID"),
+        (QFX.replace("-1.25", "null"), "INVALID_TRANSACTION_AMOUNT", "TRNAMT"),
+        (
+            QFX.replace("20260402123456.123[-5:EST]", "00000000"),
+            "INVALID_FIELD",
+            "DTPOSTED",
+        ),
+        (QFX.replace(BID, BID + BID), "PARSE_ERROR", "INTU.BID"),
+        (QFX.replace(BID, "<UNKNOWN>bad</UNKNOWN>"), "UNEXPECTED_FIELD", "SONRS"),
+        (LEGACY.replace("DEBIT", "invalid"), "INVALID_FIELD", "TRNTYPE"),
     ],
+    ids=["duplicate", "amount", "date", "institution", "unknown", "type"],
 )
-def test_qfx_still_validates(source: str) -> None:
-    with pytest.raises(ParseError):
+def test_qfx_still_validates(source: str, code: str, reason: str) -> None:
+    with pytest.raises(ParseError, match=reason) as caught:
         loads(source, format="qfx")
+    assert caught.value.code == code
 
 
 def test_extension_order_identity_and_private_diagnostics() -> None:
@@ -201,12 +208,12 @@ def test_qfx_requires_explicit_institution_id_before_export(tmp_path: Path) -> N
     dest = tmp_path / "existing.qfx"
     dest.write_bytes(b"previous")
     with pytest.raises(ParseError, match="INTU.BID"):
-        dump(report, dest, format="qfx")
+        dump(report, dest, format="qfx", overwrite=True)
     assert dest.read_bytes() == b"previous"
     editor = Editor.loads(QFX, format="qfx")
     editor.findall("sonrs")[0].remove(editor.findall("INTU.BID")[0])
     with pytest.raises(ParseError, match="INTU.BID"):
-        editor.save(dest)
+        editor.save(dest, overwrite=True)
     assert dest.read_bytes() == b"previous"
 
 
@@ -230,7 +237,7 @@ def test_compatibility_mislabeled_utf8_roundtrips() -> None:
         .replace("CHARSET:NONE", "CHARSET:1252")
         .replace("A &amp; B", "Café 東京")
     )
-    report = loads(source.encode(), mode="compatible")
+    report = loads(source.encode(), format="qfx", mode="compatible")
     assert "ENCODING_MISMATCH" in {i.code for i in report.diagnostics}
     statement = report.accounts[0].statement
     assert isinstance(statement, BankStatement)
@@ -245,7 +252,7 @@ def test_compatibility_recovers_legacy_encoding_without_charset() -> None:
     source = LEGACY.replace("ENCODING:UTF-8\r\nCHARSET:NONE\r\n", "").replace(
         "A &amp; B", "Café"
     )
-    report = loads(source.encode("cp1252"), mode="compatible")
+    report = loads(source.encode("cp1252"), format="qfx", mode="compatible")
     assert {"ENCODING_MISMATCH", "MISSING_HEADER"} <= {
         d.code for d in report.diagnostics
     }
@@ -262,7 +269,7 @@ def test_xml_recovery_diagnostics() -> None:
     )
     with pytest.raises(ParseError):
         loads(source, format="qfx")
-    report = loads(source, mode="compatible")
+    report = loads(source, format="qfx", mode="compatible")
     assert {
         "LEADING_WHITESPACE",
         "REPAIRED_END_TAG",
@@ -307,7 +314,7 @@ def test_retirement_and_savings_fixture() -> None:
     source = FIXTURES / "synthetic/retirement.qfx"
     report = load(source, format="qfx")
     assert not report.diagnostics
-    assert load(source, mode="compatible").diagnostics == ()
+    assert load(source, format="qfx", mode="compatible").diagnostics == ()
     savings, plan = report.accounts
     assert isinstance(savings, BankAccount)
     assert savings.account_type == "SAVINGS"
@@ -330,7 +337,7 @@ def test_compatibility_index_after_discard() -> None:
     source = DUPLICATE.replace(
         "<STMTTRN>", "<STMTTRN><TRNAMT>null</TRNAMT></STMTTRN><STMTTRN>", 1
     )
-    report = loads(source, mode="recover")
+    report = loads(source, format="qfx", mode="recover")
     assert [(i.code, i.account_index, i.entry_index) for i in report.diagnostics] == [
         ("INVALID_TRANSACTION_AMOUNT", 0, 0),
         ("DUPLICATE_FITID", 0, 2),
@@ -364,18 +371,27 @@ def test_correction_and_pending_in_qfx() -> None:
 
 
 @pytest.mark.parametrize(
-    "source",
+    "source,code,reason",
     [
-        QFX.replace("<OFX>", "<!DOCTYPE OFX><OFX>"),
-        QFX.replace("UTF-8", "unicode_escape"),
-        QFX.replace("Café", "\x00"),
+        (
+            QFX.replace("<OFX>", "<!DOCTYPE OFX><OFX>"),
+            "INVALID_STRUCTURE",
+            "declaration",
+        ),
+        (QFX.replace("UTF-8", "unicode_escape"), "INVALID_ENCODING", "encoding"),
+        (QFX.replace("Café", "\x00"), "INVALID_STRUCTURE", "Invalid character"),
     ],
+    ids=["doctype", "codec", "null"],
 )
-def test_qfx_safety_limits(source: str) -> None:
-    with pytest.raises(ParseError):
-        loads(source, format="qfx")
-    with pytest.raises(ParseError):
-        loads(source, mode="recover")
+def test_qfx_safety_limits(source: str, code: str, reason: str) -> None:
+    for mode in ("strict", "compatible", "recover"):
+        with pytest.raises(ParseError, match=reason) as caught:
+            loads(source, format="qfx", mode=mode)
+        assert caught.value.code == code
+    for editor_mode in ("strict", "compatible"):
+        with pytest.raises(ParseError, match=reason) as caught:
+            Editor.loads(source, format="qfx", mode=editor_mode)
+        assert caught.value.code == code
 
 
 def test_qfx_metadata_is_not_an_ofx_field_source() -> None:
@@ -385,7 +401,7 @@ def test_qfx_metadata_is_not_an_ofx_field_source() -> None:
     with pytest.raises(ParseError, match="STMTTRN"):
         loads(source, format="qfx")
     with pytest.raises(ParseError, match="FIT"):
-        loads(source, mode="compatible")
+        loads(source, format="qfx", mode="compatible")
 
 
 def test_repeated_extensions_stay_on_reordered_records() -> None:
@@ -482,3 +498,122 @@ def test_header_duplicates_are_not_silently_overwritten() -> None:
             LEGACY.replace("VERSION:102", "VERSION:102\r\nVERSION:103"),
             mode="compatible",
         )
+
+
+@pytest.mark.parametrize(
+    "parent,extra,reason",
+    [
+        ("SONRS", "<INTU.USERID>other</INTU.USERID>", "INTU.USERID"),
+        ("SONRS", "<INTU.BID>other</INTU.BID>", "INTU.BID"),
+        ("FI", "<FID>other</FID>", "FID"),
+        ("SONRS", "<FI><FID>other</FID></FI>", "institution"),
+        ("SIGNONMSGSRSV1", "<SONRS><INTU.BID>other</INTU.BID></SONRS>", "sign-on"),
+        (
+            "STMTTRN",
+            "<INTU.NOTE><EXTRA><USERPASS>other</USERPASS></EXTRA></INTU.NOTE>",
+            "credential",
+        ),
+    ],
+)
+def test_compatible_editor_guards_qfx_before_and_after_edits(
+    parent: str, extra: str, reason: str, tmp_path: Path
+) -> None:
+    original = Editor.loads(QFX, format="qfx", mode="compatible")
+    path = tmp_path / "existing.qfx"
+    original.save(path)
+    before = path.read_bytes()
+    assert load(path, format="qfx").qfx.institution_id == "00010"
+    source = QFX.replace(f"</{parent}>", extra + f"</{parent}>", 1)
+    assert source != QFX
+    with pytest.raises(ParseError, match=reason) as error:
+        Editor.loads(source, format="qfx", mode="compatible")
+    assert "other" not in str(error.value)
+    target = original.xml.find(f".//{parent}")
+    assert target is not None
+    inserted = ET.fromstring(extra)
+    inserted.tag = inserted.tag.lower()
+    target.append(inserted)
+    assert not original.validate().valid
+    with pytest.raises(ParseError, match=reason):
+        original.save(path, overwrite=True)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", [ParseMode.STRICT, ParseMode.COMPATIBLE])
+@pytest.mark.parametrize("version", ["102", "103", "160"])
+def test_same_extension_name_can_hold_text_and_children(
+    version: str, mode: WriteMode
+) -> None:
+    extra = (
+        "<INTU.EXTRA>first</INTU.EXTRA>"
+        "<INTU.EXTRA><ITEM>second</ITEM><ITEM><NAME>third</NAME></ITEM></INTU.EXTRA>"
+    )
+    src = LEGACY.replace("VERSION:102", f"VERSION:{version}").replace(
+        "</STMTTRN>", extra + "</STMTTRN>", 1
+    )
+    report = loads(src, format="qfx", mode=mode)
+    first, second = report.qfx.extensions
+    assert first.value == "first"
+    assert second.children[0].value == "second"
+    assert second.children[1].children[0].value == "third"
+    editor = Editor.loads(src, format="qfx", mode=mode)
+    for wire in (dumps(report, mode=mode), editor.dumps()):
+        assert "<INTU.EXTRA>first</INTU.EXTRA>" in wire
+        assert "<ITEM>second</ITEM>" in wire
+        assert loads(wire, format="qfx").qfx == report.qfx
+
+
+@pytest.mark.parametrize(
+    "version,encoding,payee",
+    [
+        *(
+            (v, enc, name)
+            for v in ("102", "103", "160")
+            for enc, name in (
+                ("cp1252", "Café €"),
+                ("iso-8859-1", "Crème"),
+                ("utf-8", "東京"),
+            )
+        ),
+        *(
+            (v, enc, "東京 €")
+            for v in ("203", "211", "220", "230")
+            for enc in ("utf-8", "utf-8-sig", "utf-16", "utf-32")
+        ),
+    ],
+)
+def test_institution_and_vendor_text_survive_byte_encodings(
+    version: str, encoding: str, payee: str
+) -> None:
+    from ofxkit import dump_bytes
+
+    from .test_standard import DECL, PI
+
+    if version.startswith("1"):
+        header = SGML.replace("102", version)
+        if encoding != "utf-8":
+            charset = "1252" if encoding == "cp1252" else "ISO-8859-1"
+            header = header.replace("UTF-8", "USASCII").replace(
+                "CHARSET:NONE", "CHARSET:" + charset
+            )
+    else:
+        header = DECL.replace(
+            "UTF-8", encoding.removesuffix("-sig").upper()
+        ) + PI.replace("230", version)
+    fi = f"<FI><ORG>Demo {version}</ORG><FID>00{version}</FID></FI><INTU.BID>01{version}</INTU.BID>"
+    body = BODY.replace("</SONRS>", fi + "</SONRS>").replace("A &amp; B", payee)
+    body = body.replace(
+        "</STMTTRN>", f"<INTU.EXTRA><NAME>{payee}</NAME></INTU.EXTRA></STMTTRN>", 1
+    )
+    data = (header + body).encode(encoding)
+    report = load(BytesIO(data), format="qfx")
+    assert report.source.encoding == encoding.replace("iso-8859-1", "iso8859-1")
+    for wire in (dump_bytes(report), Editor.loads(data, format="qfx").dump_bytes()):
+        result = loads(wire, format="qfx")
+        assert result.institution and result.institution.id == "00" + version
+        assert result.qfx.institution_id == "01" + version
+        assert result.qfx.extensions[0].children[0].value == payee
+        assert [e.payee for _, e in result.iter_transactions()] == [payee, payee]
+    malformed = body.replace("</SONRS>", BID + "</SONRS>")
+    with pytest.raises(ParseError, match="INTU.BID"):
+        loads((header + malformed).encode(encoding), format="qfx")

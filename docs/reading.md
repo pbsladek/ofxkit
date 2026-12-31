@@ -55,8 +55,9 @@ the import. Switch to `mode="recover"` to skip malformed entries and continue
 reading later ones. For example, recovery skips a transaction with two transfer
 destinations and records its index. Both modes reject ambiguous statement
 boundaries, including repeated transaction lists, conflicting source accounts,
-misplaced pending entries and brokerage entries split across a list and its
-parent.
+nested transactions, misplaced pending entries and brokerage entries split
+across a list and its parent. Legacy transactions directly under a statement
+remain supported when there is no corresponding list.
 
 ```python
 import ofxkit
@@ -80,8 +81,12 @@ for issues that apply to a whole file or statement.
 - Duplicate transaction IDs within one account produce an error. Both
   records remain in the report. The same ID can occur in separate accounts.
 - A missing or invalid bank amount, including `null` and `-null`, rejects
-  the transaction. Duplicate amount, posting date or ID fields in one
-  transaction also reject it.
+  the transaction. A repeated amount, posting date, transaction ID,
+  payee or currency within an entry also makes it ambiguous.
+- Each security record needs one nonempty identifier. Compatible mode
+  rejects a malformed security. Recovery skips that security and reports its
+  zero-based index in the securities list with `account_index=None`.
+  Separate securities may share the same identifier.
 - Use `report.discarded_count` and `report.is_complete` to check for skipped
   entries. A duplicate ID can give `report.has_errors == True` even if every
   entry was retained. `report.has_warnings` covers repairs and warnings such

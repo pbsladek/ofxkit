@@ -87,11 +87,28 @@ def remainder(node: Element, *managed: str) -> Element:
     return result
 
 
+_FLAT_STATEMENT_FIELDS = frozenset(
+    (
+        "acctid",
+        "accttype",
+        "accttype2",
+        "acctkey",
+        "bankid",
+        "branchid",
+        "brokerid",
+        "dtstart",
+        "dtend",
+    )
+)
+
+
 def statement_template(node: Element, *records: str) -> Element:
     groups = ("invtranlist", "invposlist", "banktranlist", "banktranlistp")
     result = Element(node.tag)
     exclude = frozenset(records)
     for item in node:
+        if item.tag in _FLAT_STATEMENT_FIELDS:
+            continue
         if item.tag in groups:
             result.append(remainder(item, *records))
         elif not any(n.tag in exclude for n in item.iter()):
