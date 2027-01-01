@@ -17,10 +17,20 @@ def check_contents(names: list[str]) -> None:
             raise SystemExit(f"Missing {required} in distribution")
 
 
-dist = Path("dist")
-(wheel,) = dist.glob("*.whl")
-(source,) = dist.glob("*.tar.gz")
-with zipfile.ZipFile(wheel) as archive:
-    check_contents(archive.namelist())
-with tarfile.open(source) as tar:
-    check_contents(tar.getnames())
+def check_dist(dist: Path, version: str) -> None:
+    wheel = dist / f"ofxkit-{version}-py3-none-any.whl"
+    source = dist / f"ofxkit-{version}.tar.gz"
+    if {p for p in dist.iterdir() if p.name != ".gitignore"} != {wheel, source}:
+        raise SystemExit(
+            f"Expected only the ofxkit {version} wheel and source distribution"
+        )
+    with zipfile.ZipFile(wheel) as archive:
+        check_contents(archive.namelist())
+    with tarfile.open(source) as tar:
+        check_contents(tar.getnames())
+
+
+if __name__ == "__main__":
+    from ofxkit import __version__
+
+    check_dist(Path("dist"), __version__)
