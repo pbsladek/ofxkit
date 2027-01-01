@@ -122,10 +122,10 @@ def test_pending_fields_are_unique_direct_children(
     assert list(report.iter_pending_transactions()) == []
     assert len(list(report.iter_transactions())) == 2
     (issue,) = report.diagnostics
-    assert (issue.account_index, issue.entry_index, issue.tag, issue.action) == (
+    assert (issue.account_index, issue.entry_index, issue.path, issue.action) == (
         0,
         0,
-        "stmttrnp",
+        ("STMTTRNP", tag),
         "discarded",
     )
     assert "<STMTTRNP>" not in dumps(report, allow_data_loss=True)
@@ -138,9 +138,9 @@ def test_duplicate_cash_child_does_not_hide_an_entry() -> None:
         loads(source, mode="compatible")
     report = loads(source, mode="recover")
     (issue,) = report.diagnostics
-    assert (issue.entry_index, issue.tag, issue.action) == (
+    assert (issue.entry_index, issue.path, issue.action) == (
         0,
-        "invbanktran",
+        ("INVBANKTRAN", "STMTTRN"),
         "discarded",
     )
     assert [txn.fitid for _, txn in report.iter_transactions()] == ["003"]
@@ -156,7 +156,7 @@ def test_custom_format_only_reports_dates_that_used_it() -> None:
     (issue,) = report.diagnostics
     assert (issue.code, issue.tag, issue.account_index) == (
         "NONSTANDARD_DATE",
-        "dtstart",
+        "DTSTART",
         0,
     )
     assert report.accounts == loads(XML).accounts
@@ -193,7 +193,11 @@ def test_duplicate_trade_fields_discard_only_the_ambiguous_trade(tag: str) -> No
         loads(broken, mode="compatible")
     result = loads(broken, mode="recover")
     (issue,) = result.diagnostics
-    assert (issue.tag, issue.entry_index, issue.action) == ("buyother", 0, "discarded")
+    assert (issue.path, issue.entry_index, issue.action) == (
+        ("BUYOTHER", tag),
+        0,
+        "discarded",
+    )
     assert [t.fitid for _, t in result.iter_investment_transactions()] == expected[1:]
 
 
@@ -206,7 +210,7 @@ def test_repaired_offset_is_representable_in_strict_exports(malformed: str) -> N
     (issue,) = report.diagnostics
     assert (issue.code, issue.tag, issue.entry_index) == (
         "NONSTANDARD_DATE",
-        "dtposted",
+        "DTPOSTED",
         0,
     )
     encoded = dumps(report)
@@ -352,11 +356,11 @@ def test_ambiguous_transaction_metadata_cannot_change_payment_details(bad: str) 
         loads(source, mode="compatible")
     recovered = loads(source, mode="recover")
     (issue,) = recovered.diagnostics
-    assert (issue.action, issue.account_index, issue.entry_index, issue.tag) == (
+    assert (issue.action, issue.account_index, issue.entry_index, issue.path[0]) == (
         "discarded",
         0,
         0,
-        "stmttrn",
+        "STMTTRN",
     )
     assert recovered.accounts == loads(XML).accounts
     assert [

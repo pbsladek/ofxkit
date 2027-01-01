@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import TextIOBase
 from os import PathLike
 from pathlib import Path
@@ -9,7 +11,7 @@ from ._io import Input, input_stream, write_file
 from ._parser.document import parse
 from ._writer.document import serialize
 from .diagnostics import ValidationResult
-from .enums import FileFormat, Format, Mode, ParseMode, WriteMode
+from .enums import ErrorCode, FileFormat, Format, Mode, ParseMode, WriteMode
 from .exceptions import OfxError, SerializationError
 from .models import Report
 
@@ -82,23 +84,37 @@ def dumps(
     allow_data_loss: bool = False,
 ) -> str:
     """Serialize to text. Explicitly acknowledge any discarded entries."""
+    with _serialized(report, format, mode, tabs, allow_data_loss) as text:
+        return text
+
+
+@contextmanager
+def _serialized(
+    report: Report,
+    format: Format | None,
+    mode: WriteMode,
+    tabs: int,
+    allow_data_loss: bool,
+) -> Iterator[str]:
     if not isinstance(allow_data_loss, bool):
         raise TypeError("allow_data_loss must be a boolean")
     config = WriteOptions(
         format=report.source.format if format is None else FileFormat(format),
         mode=ParseMode(mode),
     )
-    if not allow_data_loss and not report.is_complete:
-        raise SerializationError(
-            "Import discarded entries. Review diagnostics before allowing data loss",
-            code="INCOMPLETE_REPORT",
-        )
-    try:
-        return serialize(report, tabs, config=config)
-    except OfxError:
-        raise
-    except (ValueError, TypeError) as error:
-        raise SerializationError(str(error)) from error
+    with config.operation("serialize", version=report.headers.version):
+        if not allow_data_loss and not report.is_complete:
+            raise SerializationError(
+                "Import discarded entries. Review diagnostics before allowing data loss",
+                code=ErrorCode.INCOMPLETE_REPORT,
+            )
+        try:
+            text = serialize(report, tabs, config=config)
+        except OfxError:
+            raise
+        except (ValueError, TypeError) as error:
+            raise SerializationError(str(error)) from None
+        yield text
 
 
 def dump_bytes(
@@ -110,10 +126,8 @@ def dump_bytes(
     allow_data_loss: bool = False,
 ) -> bytes:
     """Serialize using the encoding specified by the statement headers."""
-    text = dumps(
-        report, format=format, mode=mode, tabs=tabs, allow_data_loss=allow_data_loss
-    )
-    return encode(text, report.headers)
+    with _serialized(report, format, mode, tabs, allow_data_loss) as text:
+        return encode(text, report.headers)
 
 
 def dump(

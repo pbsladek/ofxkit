@@ -4,17 +4,13 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from xml.etree.ElementTree import Element
 
-from .._codec.dates import has_standard_date_shape, parse_date
+from .._codec.dates import date_error, has_standard_date_shape, parse_date
 from .._codec.decimals import parse_decimal
+from .._codes import decimal_code, duplicate_code
 from .._context import ParseContext
 from ..diagnostics import Diagnostic
-from ..enums import Action, Severity
+from ..enums import Action, ErrorCode
 from ..exceptions import ParseError, StructureError
-
-
-class InvalidTransactionAmount(ParseError):
-    code = "INVALID_TRANSACTION_AMOUNT"
-
 
 _ACCOUNT_FIELDS = frozenset(
     ("acctid", "bankid", "branchid", "brokerid", "acctkey", "accttype", "accttype2")
@@ -29,7 +25,9 @@ def check_singletons(
         if child.tag in names:
             if child.tag in seen:
                 raise StructureError(
-                    f"Ambiguous {child.tag.upper()} in {node.tag.upper()}"
+                    f"Ambiguous {child.tag.upper()} in {node.tag.upper()}",
+                    code=duplicate_code(child.tag.upper()),
+                    path=(child.tag.upper(),),
                 )
             seen.add(child.tag)
 
@@ -40,10 +38,14 @@ def check_account_fields(node: Element) -> None:
         for field in node.iter():
             if field.tag in _ACCOUNT_FIELDS and (field not in node or len(field)):
                 raise StructureError(
-                    f"Ambiguous {field.tag.upper()} in {node.tag.upper()}"
+                    f"Ambiguous {field.tag.upper()} in {node.tag.upper()}",
+                    code=ErrorCode.AMBIGUOUS_ACCOUNT,
+                    path=(field.tag.upper(),),
                 )
     if node.find("accttype") is not None and node.find("accttype2") is not None:
-        raise StructureError("Ambiguous ACCTTYPE and ACCTTYPE2")
+        raise StructureError(
+            "Ambiguous ACCTTYPE and ACCTTYPE2", code=ErrorCode.CONFLICTING_FIELDS
+        )
 
 
 def value_of(tag: Element) -> str:
@@ -72,9 +74,9 @@ def date_field(
                 if result is None:
                     options.diagnostics.append(
                         Diagnostic(
-                            code="ZERO_DATE",
+                            code=ErrorCode.ZERO_DATE,
                             action=Action.REPAIRED,
-                            tag=name,
+                            tag=name.upper(),
                             path=(name.upper(),),
                             account_index=options.account_index,
                         )
@@ -82,18 +84,20 @@ def date_field(
                 elif not _standard_date(raw, result, options.config.date_format):
                     options.diagnostics.append(
                         Diagnostic(
-                            code="NONSTANDARD_DATE",
+                            code=ErrorCode.NONSTANDARD_DATE,
                             action=Action.REPAIRED,
-                            tag=name,
+                            tag=name.upper(),
                             path=(name.upper(),),
                             account_index=options.account_index,
                         )
                     )
             return result
-        except (ValueError, OverflowError) as error:
+        except ValueError, OverflowError:
             if not optional:
-                raise ParseError(f"Invalid {name}") from error
-            options.warn(f"Invalid {name}", name)
+                raise ParseError(
+                    f"Invalid {name}", code=date_error(raw), path=(name.upper(),)
+                ) from None
+            options.warn(f"Invalid {name}", name, date_error(raw))
     return None
 
 
@@ -116,14 +120,20 @@ def number(
     fields = node.iter(name)
     field = next(fields, None)
     if field is not None:
+        duplicate = next(fields, None) is not None
         try:
-            if next(fields, None) is not None:
+            if duplicate:
                 raise InvalidOperation
             return parse_decimal(field)
-        except InvalidOperation as error:
+        except InvalidOperation:
+            code = (
+                ErrorCode.DUPLICATE_FIELD if duplicate else decimal_code(name.upper())
+            )
             if context is None:
-                raise ParseError(f"Invalid {name} amount") from error
-            context.warn(f"Invalid {name} amount", name)
+                raise ParseError(
+                    f"Invalid {name} amount", code=code, path=(name.upper(),)
+                ) from None
+            context.warn(f"Invalid {name} amount", name, code)
     return None
 
 
@@ -138,23 +148,25 @@ def entries[T](
         try:
             records.append(parse(node, options))
         except ParseError as error:
+            issue = error.diagnostics[0]
             if options.fail_fast:
-                raise ParseError(
-                    f"{node.tag} at index {index}: {error}", code=error.code
-                ) from error
-
-            code = (
-                "INVALID_TRANSACTION_AMOUNT"
-                if isinstance(error, InvalidTransactionAmount)
-                else "DISCARDED_ENTRY"
-            )
+                path = (node.tag.upper(), *issue.path)
+                error.diagnostics = (
+                    replace(
+                        issue,
+                        message=f"{issue.message} in {node.tag}",
+                        tag=path[-1],
+                        path=path,
+                        account_index=options.account_index,
+                        entry_index=index,
+                    ),
+                )
+                raise
             options.diagnostics.append(
-                Diagnostic(
-                    code=code,
-                    severity=Severity.ERROR,
-                    message=str(error),
+                replace(
+                    issue,
                     action=Action.DISCARDED,
-                    tag=node.tag,
+                    tag=issue.tag or node.tag.upper(),
                     account_index=options.account_index,
                 )
             )

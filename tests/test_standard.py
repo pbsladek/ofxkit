@@ -511,7 +511,7 @@ def test_partial_balance_preserves_date(tag: str, statement_tag: str) -> None:
     partial = LEDGER.replace("LEDGERBAL", tag).replace(">0<", "><")
     data = statement.replace(LEDGER, (LEDGER if tag == "AVAILBAL" else "") + partial)
     report = loads(DECL + PI + "<OFX>" + SIGNON + data + "</OFX>", mode="recover")
-    assert [issue.tag for issue in report.diagnostics] == ["balamt"]
+    assert [issue.tag for issue in report.diagnostics] == ["BALAMT"]
     wire = dumps(report, mode="compatible")
     balance = ET.fromstring(wire).find(f".//{statement_tag}/{tag}")
     assert balance is not None

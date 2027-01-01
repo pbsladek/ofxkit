@@ -84,7 +84,7 @@ def test_diagnostic_excludes_document() -> None:
     assert isinstance(report.accounts[0].statement, BankStatement)
     (issue,) = [d for d in report.diagnostics if d.action == "discarded"]
     assert "PRIVATE" not in repr(issue)
-    assert issue.tag == "stmttrn"
+    assert issue.tag == "TRNAMT" and issue.path == ("STMTTRN", "TRNAMT")
     assert issue.entry_index == 0
 
 
@@ -147,7 +147,12 @@ def test_missing_security_metadata() -> None:
     report = loads(data, mode="recover")
     assert report.securities == []
     (issue,) = [d for d in report.diagnostics if d.action == "discarded"]
-    assert (issue.tag, issue.account_index, issue.entry_index) == ("secinfo", None, 0)
+    assert (issue.path[0], issue.tag, issue.account_index, issue.entry_index) == (
+        "SECINFO",
+        "UNIQUEID",
+        None,
+        0,
+    )
     assert not report.is_complete
 
 
@@ -211,12 +216,14 @@ def test_diagnostics_do_not_retain_source_values() -> None:
     report = loads(source, mode="recover")
     statement = report.accounts[0].statement
     assert isinstance(statement, BankStatement)
-    assert [d.message for d in report.diagnostics if d.code == "INVALID_FIELD"] == [
-        "Invalid dtstart"
-    ]
+    assert [
+        d.message
+        for d in report.diagnostics
+        if d.code == "INVALID_DATE" and d.action == "repaired"
+    ] == ["Invalid dtstart"]
     (issue,) = [d for d in report.diagnostics if d.action == "discarded"]
-    assert (issue.tag, issue.entry_index, issue.message) == (
-        "stmttrn",
+    assert (issue.path, issue.entry_index, issue.message) == (
+        ("STMTTRN", "DTPOSTED"),
         0,
         "Invalid dtposted",
     )

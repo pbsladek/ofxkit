@@ -1,5 +1,7 @@
 import re
 from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
@@ -9,7 +11,10 @@ from xml.etree.ElementTree import Element
 from .._codec.dates import format_date
 from .._codec.decimals import format_decimal
 from .._codec.reader import MAX_DEPTH, check_text
+from .._codes import decimal_code
 from .._validation.rules import XML_START, field_order
+from ..enums import ErrorCode
+from ..exceptions import SerializationError, StructureError
 
 type Value = Element | date | Decimal | str | int | None
 _ALIASES = {
@@ -21,6 +26,19 @@ _ALIASES = {
     "CHKNUM": "CHECKNUM",
 }
 _TAG = re.compile(r"[A-Z_][A-Z0-9_.-]*")
+
+
+def render_entries[T](
+    items: Iterable[T], build: Callable[[T], Element]
+) -> Iterator[Element]:
+    for index, item in enumerate(items):
+        try:
+            yield build(item)
+        except SerializationError as error:
+            error.diagnostics = tuple(
+                replace(d, entry_index=index) for d in error.diagnostics
+            )
+            raise
 
 
 def child(source: Element | None, name: str) -> Element | None:
@@ -87,10 +105,20 @@ class Builder:
                 continue
             node = Element(key)
             if isinstance(value, Decimal):
-                node.text = format_decimal(value, key)
+                try:
+                    node.text = format_decimal(value, key)
+                except ValueError as error:
+                    raise SerializationError(
+                        str(error), code=decimal_code(key), path=(tag, key)
+                    ) from None
             elif isinstance(value, date):
                 raw = source.findtext(key.lower()) if source is not None else None
-                node.text = format_date(value, strict=self.strict, original=raw)
+                try:
+                    node.text = format_date(value, strict=self.strict, original=raw)
+                except SerializationError as error:
+                    raise SerializationError(
+                        error.args[0], code=error.code, path=(tag, key)
+                    ) from None
             else:
                 node.text = str(value)
             children.append(node)
@@ -119,7 +147,11 @@ def _render(
     qualified: bool = False,
 ) -> None:
     if depth >= MAX_DEPTH:
-        raise ValueError("OFX nesting depth limit exceeded")
+        raise StructureError(
+            "OFX nesting depth limit exceeded",
+            code=ErrorCode.RESOURCE_LIMIT,
+            resource="depth",
+        )
     if (node.tail or "").strip():
         raise ValueError("Mixed OFX content")
     if node.attrib:

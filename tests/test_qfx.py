@@ -112,12 +112,12 @@ def test_qfx_profile(tmp_path: Path) -> None:
         (QFX.replace("-1.25", "null"), "INVALID_TRANSACTION_AMOUNT", "TRNAMT"),
         (
             QFX.replace("20260402123456.123[-5:EST]", "00000000"),
-            "INVALID_FIELD",
+            "INVALID_DATE",
             "DTPOSTED",
         ),
-        (QFX.replace(BID, BID + BID), "PARSE_ERROR", "INTU.BID"),
+        (QFX.replace(BID, BID + BID), "DUPLICATE_IDENTIFIER", "INTU.BID"),
         (QFX.replace(BID, "<UNKNOWN>bad</UNKNOWN>"), "UNEXPECTED_FIELD", "SONRS"),
-        (LEGACY.replace("DEBIT", "invalid"), "INVALID_FIELD", "TRNTYPE"),
+        (LEGACY.replace("DEBIT", "invalid"), "INVALID_ENUM_VALUE", "TRNTYPE"),
     ],
     ids=["duplicate", "amount", "date", "institution", "unknown", "type"],
 )
@@ -375,11 +375,11 @@ def test_correction_and_pending_in_qfx() -> None:
     [
         (
             QFX.replace("<OFX>", "<!DOCTYPE OFX><OFX>"),
-            "INVALID_STRUCTURE",
+            "FORBIDDEN_DECLARATION",
             "declaration",
         ),
         (QFX.replace("UTF-8", "unicode_escape"), "INVALID_ENCODING", "encoding"),
-        (QFX.replace("Café", "\x00"), "INVALID_STRUCTURE", "Invalid character"),
+        (QFX.replace("Café", "\x00"), "INVALID_CHARACTER", "Invalid character"),
     ],
     ids=["doctype", "codec", "null"],
 )

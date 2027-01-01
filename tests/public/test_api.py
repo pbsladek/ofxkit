@@ -102,7 +102,11 @@ def test_validation_result(tmp_path: Path) -> None:
     )
     assert_type(report.diagnostics, tuple[Diagnostic, ...])
     issue = report.diagnostics[0]
-    assert issue.action == Action.DISCARDED and issue.path == ("STMTTRN",)
+    assert (
+        issue.action == Action.DISCARDED
+        and issue.path == ("STMTTRN", "TRNAMT")
+        and issue.tag == "TRNAMT"
+    )
     assert (issue.account_index, issue.entry_index) == (0, 0)
 
 

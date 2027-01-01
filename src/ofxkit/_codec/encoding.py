@@ -3,13 +3,13 @@ import re
 from collections.abc import Mapping
 from encodings.aliases import aliases
 
+from .._validation.rules import duplicate_header, read_headers
 from ..diagnostics import Diagnostic
-from ..enums import Action
+from ..enums import Action, ErrorCode
 from ..exceptions import (
     EncodingError,
     ResourceLimitError,
     SerializationError,
-    StructureError,
 )
 
 MAX_HEADER_SIZE = 64 * 1024
@@ -39,9 +39,11 @@ XML_ENCODING = re.compile(r"""(?i)^\s*<\?xml\s+[^>]*?encoding\s*=\s*["']([^"']+)
 
 def legacy_headers(prefix: str) -> dict[str, str | None]:
     if len(prefix) > MAX_HEADER_SIZE:
-        raise ResourceLimitError("OFX header size limit exceeded")
+        raise ResourceLimitError(
+            "OFX header size limit exceeded", resource="header_size"
+        )
     headers = {}
-    for line in prefix.splitlines():
+    for number, line in enumerate(prefix.splitlines(), 1):
         line = line.strip()
         if line.count(":") > 1 and _HEADER.match(line):
             line = _HEADER.sub(r"\n\1:", line)
@@ -51,7 +53,7 @@ def legacy_headers(prefix: str) -> dict[str, str | None]:
                 value = value.strip()
                 key = key.strip().upper()
                 if key in headers:
-                    raise StructureError("Malformed or duplicate OFX header")
+                    raise duplicate_header(key, number)
                 headers[key] = None if value.upper() == "NONE" else value
     return headers
 
@@ -91,7 +93,12 @@ def decode(data: bytes, strict: bool, diagnostics: list[Diagnostic]) -> tuple[st
         )
         xml = XML_ENCODING.match(data[:1024].decode("ascii", errors="replace"))
         headers = legacy_headers(prefix)
-        encoding = charset_codec(xml[1]) if xml else statement_encoding(headers)
+        try:
+            encoding = charset_codec(xml[1]) if xml else statement_encoding(headers)
+        except EncodingError:
+            if strict and prefix.startswith("OFXHEADER:"):
+                read_headers(prefix, True)
+            raise
         legacy_fallback = (
             not strict
             and not xml
@@ -110,7 +117,7 @@ def decode(data: bytes, strict: bool, diagnostics: list[Diagnostic]) -> tuple[st
             pass
         else:
             diagnostics.append(
-                Diagnostic(action=Action.REPAIRED, code="ENCODING_MISMATCH")
+                Diagnostic(action=Action.REPAIRED, code=ErrorCode.ENCODING_MISMATCH)
             )
             return utf8, "utf-8"
     try:
@@ -123,7 +130,7 @@ def decode(data: bytes, strict: bool, diagnostics: list[Diagnostic]) -> tuple[st
                 pass
             else:
                 diagnostics.append(
-                    Diagnostic(action=Action.REPAIRED, code="ENCODING_MISMATCH")
+                    Diagnostic(action=Action.REPAIRED, code=ErrorCode.ENCODING_MISMATCH)
                 )
                 return recovered, "cp1252"
         raise EncodingError("Cannot decode OFX using declared encoding") from None
@@ -134,5 +141,6 @@ def encode(text: str, headers: Mapping[str, str | None]) -> bytes:
         return text.encode(statement_encoding(headers))
     except UnicodeEncodeError:
         raise SerializationError(
-            "Cannot encode statement using declared encoding", code="INVALID_ENCODING"
+            "Cannot encode statement using declared encoding",
+            code=ErrorCode.INVALID_ENCODING,
         ) from None

@@ -45,8 +45,9 @@ if [[ -z "$pr" ]]; then
         git diff --exit-code origin/main...HEAD -- . ':!.release-please-manifest.json' \
             ':!CHANGELOG.md' ':!pyproject.toml' ':!src/ofxkit/__init__.py' ':!uv.lock'
         uv lock
-        if ! git diff --quiet -- uv.lock; then
-            git commit -m 'chore: refresh release lockfile' -- uv.lock
+        git show origin/main:CHANGELOG.md | uv run --locked python -m scripts.release finalize-changelog
+        if ! git diff --quiet -- uv.lock CHANGELOG.md; then
+            git commit -m 'chore: finalize release notes and lockfile' -- uv.lock CHANGELOG.md
             git push origin "HEAD:$branch"
         fi
         head=$(git rev-parse HEAD)

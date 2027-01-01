@@ -4,7 +4,7 @@ from xml.etree.ElementTree import Element
 from .._codec.tags import POSITIONS, SECURITIES, TRADES
 from .._context import ParseContext
 from .._preservation import retain, statement_template
-from ..enums import InvestmentType, PositionType, SecurityType
+from ..enums import ErrorCode, InvestmentType, PositionType, SecurityType
 from ..exceptions import ParseError
 from ..models import (
     BankTransaction,
@@ -48,7 +48,9 @@ def _shares(node: Element) -> int | None:
     if value is None:
         return None
     if not value.isascii() or not value.isdecimal() or len(value) > 5:
-        raise ParseError("Invalid SHPERCTRCT")
+        raise ParseError(
+            "Invalid SHPERCTRCT", code=ErrorCode.INVALID_INTEGER, path=("SHPERCTRCT",)
+        )
     return int(value)
 
 
@@ -69,13 +71,23 @@ def _security(source: Element, options: ParseContext) -> Security:
     else:
         records = source.findall("secinfo")
         if len(records) != 1:
-            raise ParseError("Expected one SECINFO per security")
+            raise ParseError(
+                "Expected one SECINFO per security",
+                code=ErrorCode.DUPLICATE_FIELD
+                if records
+                else ErrorCode.MISSING_REQUIRED_FIELD,
+                path=("SECINFO",),
+            )
         node = records[0]
     if not options.strict:
         check_singletons(node, _SECURITY_FIELDS, descendants=True)
     identifier = _security_id(node)
     if identifier is None:
-        raise ParseError("Missing security UNIQUEID")
+        raise ParseError(
+            "Missing security UNIQUEID",
+            code=ErrorCode.INVALID_SECURITY_ID,
+            path=("SECINFO", "SECID", "UNIQUEID"),
+        )
     return retain(
         Security(
             id=identifier,
@@ -124,7 +136,10 @@ def _transaction(
             check_singletons(node, _CASH_FIELDS, descendants=True)
         item = node.find("stmttrn")
         if item is None:
-            raise ParseError("Missing cash transaction")
+            raise ParseError(
+                "Missing cash transaction",
+                code=ErrorCode.INVALID_INVESTMENT_TRANSACTION,
+            )
         cash = parse_transaction(item, options)
         cash.sub_account_fund = text(node, "subacctfund")
         return retain(cash, node)

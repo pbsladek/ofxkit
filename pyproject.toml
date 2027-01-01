@@ -35,7 +35,7 @@ testpaths = ["tests"]
 extend-exclude = ["src/ofxkit/_mcc.py"]
 
 [tool.uv.build-backend]
-source-include = ["docs/**/*.md"]
+source-include = ["CHANGELOG.md", "docs/**/*.md"]
 source-exclude = ["tests/"]
 
 [tool.mypy]

@@ -39,6 +39,13 @@ files local. Only the reference index and checksums belong in Git under
 downloads and fixtures out of wheels and source distributions. Runtime
 parsing and the test suite must work offline without the downloads.
 
+## Changelog
+
+For every user-visible change, update `## Unreleased` in [CHANGELOG.md](CHANGELOG.md)
+in the same change. Follow the [release notes format](docs/releasing.md#changelog).
+Name the affected API or behavior and show the replacement for breaking changes.
+Keep released entries intact. Reserve the migration guide for the older APIs.
+
 ## Verification
 
 Run focused tests first. CI covers Python 3.14 and 3.15 with strict typing,

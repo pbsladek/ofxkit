@@ -123,9 +123,12 @@ Other `INTU.*` elements can appear in supported sign-on, response, account,
 statement, transaction, balance and investment aggregates. See
 [`_qfx.py`](../src/ofxkit/_qfx.py) for the allowed parents.
 An extension can hold text or child elements. Attributes, mixed content
-and embedded credential fields are rejected in strict QFX mode.
-The compatible QFX editor also checks for embedded credentials and
-conflicting sign-on identifiers when opening and saving a document.
+and embedded credential fields are rejected on QFX import in every mode.
+The editor checks for embedded credentials and conflicting sign-on
+identifiers when opening and saving a document. Compatible and recovery
+imports warn when retaining a misplaced extension. Strict validation reports
+independent extension and statement problems together when safe. Embedded
+credentials stop processing immediately.
 `report.qfx.extensions` records each original element's name, parent path,
 zero-based sibling index, value and children. The snapshot stays unchanged
 when you edit the report. Retained elements follow their records on export.
@@ -143,16 +146,16 @@ A misplaced XML declaration fails before fallback parsing in every mode.
 
 `report.diagnostics` contains value-free diagnostics. The editor exposes reader
 issues on `document.diagnostics`. An error can indicate a retained duplicate
-or a discarded entry. Check the code before using the statement.
+or a discarded entry. Check the [error code and action](errors.md) before using the statement.
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
 | `DUPLICATE_FITID` | error | A posted ID repeats within an account. Strict validation rejects it. Compatible and recovery modes retain both. |
-| `INVALID_TRANSACTION_AMOUNT`, `DISCARDED_ENTRY` | error | An invalid amount was rejected or recovery skipped a malformed entry. |
+| `INVALID_TRANSACTION_AMOUNT` | error | An invalid amount was rejected or recovery skipped the entry. |
 | `MISSING_INSTITUTION_ID` | warning or error | A missing sign-on `INTU.BID` warns on QFX import and prevents QFX export. |
 | `UNKNOWN_VENDOR_EXTENSION` | warning | Additional Intuit data is available for inspection. |
 | `ZERO_DATE`, `NONSTANDARD_DATE` | warning | A zero date became `None` or a nonstandard date was parsed. |
-| `INVALID_FIELD` | warning or error | A field was repaired or rejected. Check its action and path. |
+| `INVALID_DATE`, `INVALID_DECIMAL`, `EMPTY_FIELD` | warning or error | Check the field, action and location. |
 | `INVALID_FIELD_ORDER`, `UNEXPECTED_FIELD`, `INVALID_STRUCTURE` | error | Check the field sequence, required tags and version. |
 | `INCOMPLETE_REPORT` | error | Recovery discarded entries and the export needs explicit acknowledgment. |
 | `ENCODING_MISMATCH` | warning | The reader recovered text using a different encoding. |

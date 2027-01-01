@@ -1,13 +1,13 @@
 import re
+from dataclasses import replace
 from xml.etree.ElementTree import Element
 
 from .._codec.reader import OfxPreprocessedFile, Source, parse_tree
 from .._codec.tags import POSITIONS, TRADES
-from .._context import ParseContext, ReadOptions
+from .._context import Operation, ParseContext, ReadOptions
 from .._preservation import remainder, retain, retain_listing, retain_report
-from .._qfx import identifier, isolate
-from ..diagnostics import Diagnostic
-from ..enums import AccountKind
+from .._qfx import MISSING_INSTITUTION, check_compatible_extensions, identifier, isolate
+from ..enums import AccountKind, ErrorCode
 from ..exceptions import ParseError, StructureError
 from ..models import (
     Account,
@@ -87,30 +87,45 @@ def _check_statement(node: Element, kind: AccountKind) -> None:
             elif tag == "stmttrnp":
                 if parent is not pending:
                     raise StructureError(
-                        "Misplaced pending entry outside BANKTRANLISTP"
+                        "Misplaced pending entry outside BANKTRANLISTP",
+                        code=ErrorCode.INVALID_PENDING_TRANSACTION,
                     )
             elif tag == "stmttrn":
                 if parent is pending:
-                    raise StructureError("Posted transaction in BANKTRANLISTP")
+                    raise StructureError(
+                        "Posted transaction in BANKTRANLISTP",
+                        code=ErrorCode.INVALID_PENDING_TRANSACTION,
+                    )
                 if parent is not ledger and not (
                     investment and parent.tag == "invbanktran"
                 ):
                     raise StructureError(
-                        f"Misplaced transaction outside {ledger_name.upper()}"
+                        f"Misplaced transaction outside {ledger_name.upper()}",
+                        code=ErrorCode.AMBIGUOUS_STATEMENT,
                     )
             elif tag in _INVESTMENT_ENTRIES and (
                 not investment or parent is not ledger
             ):
-                raise StructureError("Misplaced investment entry outside INVTRANLIST")
+                raise StructureError(
+                    "Misplaced investment entry outside INVTRANLIST",
+                    code=ErrorCode.INVALID_INVESTMENT_TRANSACTION,
+                )
             elif tag in POSITIONS and (not investment or parent is not positions):
-                raise StructureError("Misplaced position outside INVPOSLIST")
+                raise StructureError(
+                    "Misplaced position outside INVPOSLIST",
+                    code=ErrorCode.INVALID_POSITION,
+                )
 
 
 def _status(node: Element) -> Status:
     try:
         code = int(text(node, "code") or "")
-    except ValueError as error:
-        raise ParseError("Invalid status code") from error
+    except ValueError:
+        raise ParseError(
+            "Invalid status code. Expected an integer",
+            code=ErrorCode.INVALID_INTEGER,
+            path=("STATUS", "CODE"),
+        ) from None
     return retain(
         Status(
             code=code,
@@ -153,7 +168,7 @@ def _investment_field(source: Element, name: str, options: ParseContext) -> str 
     if (field := source.find(name)) is not None:
         if value := value_of(field):
             return value
-        options.warn(f"Empty {name}", name)
+        options.warn(f"Empty {name}", name, ErrorCode.EMPTY_FIELD)
     return None
 
 
@@ -175,7 +190,9 @@ def _account(
             or _SOURCES[source.tag] != kind
             or node.find("acctid") is not None
         ):
-            raise StructureError("Ambiguous source account")
+            raise StructureError(
+                "Ambiguous source account", code=ErrorCode.AMBIGUOUS_ACCOUNT
+            )
         check_account_fields(source)
     original = node if listing else source if sources else None
     if kind == AccountKind.INVESTMENT:
@@ -221,6 +238,32 @@ def _account(
     )
 
 
+def _append_account(
+    report: Report,
+    node: Element,
+    options: ParseContext,
+    response: Response,
+    description: str | None = None,
+) -> None:
+    options.account_index = len(report.accounts)
+    try:
+        account = _account(node, options, response, description)
+    except ParseError as error:
+        error.diagnostics = tuple(
+            replace(
+                issue,
+                account_index=options.account_index,
+                path=(node.tag.upper(), *issue.path),
+                tag=issue.tag or node.tag.upper(),
+            )
+            if issue.account_index is None
+            else issue
+            for issue in error.diagnostics
+        )
+        raise
+    report.accounts.append(account)
+
+
 def _collect_accounts(
     node: Element, report: Report, options: ParseContext, response: Response
 ) -> None:
@@ -245,7 +288,9 @@ def _collect_accounts(
                 n is not child and (n.tag in _STATEMENTS or n.tag == "acctinfo")
                 for n in child.iter()
             ):
-                raise ParseError("Nested OFX statements")
+                raise ParseError(
+                    "Nested OFX statements", code=ErrorCode.AMBIGUOUS_STATEMENT
+                )
             if child.tag == "acctinfo":
                 description = text(child, "desc")
                 for info in child:
@@ -257,47 +302,58 @@ def _collect_accounts(
                             options.listing_count,
                         )
                         options.listing_count += 1
-                        options.account_index = len(report.accounts)
-                        report.accounts.append(
-                            _account(info, options, listing, description)
-                        )
+                        _append_account(report, info, options, listing, description)
             else:
-                options.account_index = len(report.accounts)
-                report.accounts.append(_account(child, options, response))
+                _append_account(report, child, options, response)
         elif len(child):
             _collect_accounts(child, report, options, response)
 
 
 def parse(data: Source, config: ReadOptions) -> Report:
     options = ParseContext(config)
+    with config.operation("parse", options.diagnostics) as operation:
+        return _parse(data, options, operation)
+
+
+def _parse(data: Source, options: ParseContext, operation: Operation) -> Report:
+    config = options.config
     source = OfxPreprocessedFile(
         data,
         strict=options.strict,
         qfx=config.qfx,
         diagnostics=options.diagnostics,
+        operation=operation,
     )
     root = parse_tree(source)
     if root.tag != "ofx" or any(n is not root for n in root.iter("ofx")):
-        raise ParseError("Expected a single OFX root element")
-    extensions, detached = (
-        isolate(root, options.diagnostics)
-        if "<INTU." in source.text
-        or (not options.strict and re.search(r"<[Ii][Nn][Tt][Uu]\.", source.text))
-        else ((), [])
-    )
+        raise ParseError(
+            "Expected a single OFX root element", code=ErrorCode.INVALID_ROOT
+        )
+    if "<INTU." in source.text or (
+        not options.strict and re.search(r"<[Ii][Nn][Tt][Uu]\.", source.text)
+    ):
+        if config.qfx and not options.strict:
+            check_compatible_extensions(root, options.diagnostics)
+        extensions, detached = isolate(root, options.diagnostics)
+    else:
+        extensions, detached = (), []
     institution = None
     signons = root.iter("sonrs")
     signon = next(signons, None)
     if next(signons, None) is not None:
-        raise ParseError("Ambiguous sign-on response")
+        raise ParseError(
+            "Ambiguous sign-on response", code=ErrorCode.AMBIGUOUS_STATEMENT
+        )
     fi = signon.find("fi") if signon is not None else None
     if fi is None:
         fi = root.find("fi")
     if fi is not None:
-        if (signon is not None and len(signon.findall("fi")) > 1) or len(
-            fi.findall("fid")
-        ) > 1:
-            raise ParseError("Ambiguous financial institution identifier")
+        if signon is not None and len(signon.findall("fi")) > 1:
+            raise ParseError(
+                "Ambiguous financial institution", code=ErrorCode.AMBIGUOUS_ACCOUNT
+            )
+        if config.qfx or len(fi.findall("fid")) > 1:
+            identifier(fi, "fid")
         institution = Institution(
             organization=(fi.findtext("org") or "").strip() or None,
             id=(fi.findtext("fid") or "").strip() or None,
@@ -338,7 +394,7 @@ def parse(data: Source, config: ReadOptions) -> Report:
         node.extend(children)
     if not options.strict:
         if config.qfx and not report.qfx.institution_id:
-            options.diagnostics.append(Diagnostic(code="MISSING_INSTITUTION_ID"))
+            options.diagnostics.append(MISSING_INSTITUTION)
         diagnose(report, options.diagnostics)
     object.__setattr__(
         report,
@@ -347,7 +403,7 @@ def parse(data: Source, config: ReadOptions) -> Report:
             format=config.format,
             version=source.headers.version,
             encoding=source.encoding,
-            diagnostics=tuple(options.diagnostics),
+            diagnostics=operation.bind(options.diagnostics),
         ),
     )
     return report

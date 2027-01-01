@@ -5,7 +5,7 @@ from io import StringIO
 from xml.etree import ElementTree as ET
 
 from ..diagnostics import Diagnostic
-from ..enums import Action
+from ..enums import Action, ErrorCode
 from ..exceptions import ResourceLimitError
 
 _ENTITY = re.compile(
@@ -25,7 +25,9 @@ def repair_entities(body: str, limit: int) -> str:
         result.write(escape(html5.get(name, match[0]), quote=False))
         start = match.end()
         if result.tell() + len(body) - start > limit:
-            raise ResourceLimitError("OFX recovery size limit exceeded")
+            raise ResourceLimitError(
+                "OFX recovery size limit exceeded", resource="recovery_size"
+            )
     result.write(body[start:])
     return result.getvalue()
 
@@ -37,5 +39,7 @@ def compatible_xml(body: str, diagnostics: list[Diagnostic], limit: int) -> ET.E
         if "&" not in body:
             raise
     root = ET.fromstring(repair_entities(body, limit))
-    diagnostics.append(Diagnostic(action=Action.REPAIRED, code="RECOVERED_MARKUP"))
+    diagnostics.append(
+        Diagnostic(action=Action.REPAIRED, code=ErrorCode.RECOVERED_MARKUP)
+    )
     return root

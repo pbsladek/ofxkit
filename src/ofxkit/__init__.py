@@ -1,7 +1,14 @@
 from ._api import dump, dump_bytes, dumps, load, loads, validate, validate_data
 from .diagnostics import ValidationResult
 from .editor import Editor
-from .enums import AccountKind, FileFormat, OfxVersion, ParseMode
+from .enums import (
+    AccountKind,
+    ErrorCategory,
+    ErrorCode,
+    FileFormat,
+    OfxVersion,
+    ParseMode,
+)
 from .exceptions import OfxError, ParseError, SerializationError, ValidationError
 from .models import (
     AccountIdentity,
@@ -26,6 +33,8 @@ __all__ = [
     "BankTransaction",
     "CreditCardAccount",
     "Editor",
+    "ErrorCategory",
+    "ErrorCode",
     "FileFormat",
     "Headers",
     "InvestmentAccount",

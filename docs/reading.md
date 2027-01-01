@@ -30,6 +30,8 @@ does not select the format. Use QFX for [Intuit extensions](standards.md#qfx).
 
 The reader never automatically retries in a more permissive mode.
 [Supported versions](standards.md#version-selection) depend on the file headers.
+See [error handling](api.md#handling-a-failure) to locate a rejected field,
+inspect multiple issues or enable debug logging.
 
 ## QFX identifiers
 

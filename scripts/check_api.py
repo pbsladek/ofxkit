@@ -86,3 +86,24 @@ if TYPE_CHECKING:
     ofxkit.dump(report, StringIO())  # type: ignore[arg-type]
     ofxkit.dumps(report, mode="recover")  # type: ignore[arg-type]
     entry.account_to = ofxkit.InvestmentAccount()  # type: ignore[assignment]
+
+failure = ofxkit.validate_data(data.replace(b"-1.23", b"invalid"))
+(issue,) = failure.errors
+assert (
+    assert_type(issue.code, ofxkit.ErrorCode)
+    is ofxkit.ErrorCode.INVALID_TRANSACTION_AMOUNT
+)
+assert (
+    assert_type(issue.category, ofxkit.ErrorCategory)
+    is ofxkit.ErrorCategory.TRANSACTION
+)
+assert assert_type(issue.format, ofxkit.FileFormat | None) is ofxkit.FileFormat.OFX
+assert assert_type(issue.version, ofxkit.OfxVersion | None) is ofxkit.OfxVersion.V102
+assert assert_type(issue.hint, str)
+try:
+    failure.raise_for_errors()
+except ofxkit.OfxError as error:
+    assert assert_type(error.code, ofxkit.ErrorCode) is issue.code
+    assert assert_type(error.diagnostics, tuple[Diagnostic, ...]) == (issue,)
+else:
+    raise AssertionError("The invalid amount passed validation")

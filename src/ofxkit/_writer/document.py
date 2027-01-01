@@ -149,11 +149,22 @@ class _Writer(BankingWriter):
                     if not isinstance(record, UnmatchedResponse)
                     else record
                 )
-                statement = (
-                    self.statement(record)
-                    if not isinstance(record, UnmatchedResponse)
-                    else None
-                )
+                try:
+                    statement = (
+                        None
+                        if isinstance(record, UnmatchedResponse)
+                        else self.statement(record)
+                    )
+                except SerializationError as error:
+                    index = next(
+                        i
+                        for i, account in enumerate(report.accounts)
+                        if account is record
+                    )
+                    error.diagnostics = tuple(
+                        replace(d, account_index=index) for d in error.diagnostics
+                    )
+                    raise
                 messages.append(
                     self.node(
                         tag,

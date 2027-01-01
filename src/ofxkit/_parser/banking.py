@@ -2,9 +2,16 @@ from decimal import InvalidOperation
 from xml.etree.ElementTree import Element
 
 from .._codec.decimals import parse_decimal
+from .._codes import missing_code
 from .._context import ParseContext
 from .._preservation import retain, statement_template
-from ..enums import AccountKind, BankAccountType, CorrectionAction, TransactionType
+from ..enums import (
+    AccountKind,
+    BankAccountType,
+    CorrectionAction,
+    ErrorCode,
+    TransactionType,
+)
 from ..exceptions import ParseError
 from ..models import (
     BankAccountRef,
@@ -16,7 +23,6 @@ from ..models import (
     TransferDestination,
 )
 from .values import (
-    InvalidTransactionAmount,
     check_account_fields,
     date_field,
     entries,
@@ -62,8 +68,12 @@ def _currency(node: Element, name: str) -> Currency | None:
             return Currency(
                 symbol=text(currency, "cursym"), rate=number(currency, "currate")
             )
-        except ParseError as error:
-            raise ParseError("Invalid currency rate") from error
+        except ParseError:
+            raise ParseError(
+                "Invalid currency rate",
+                code=ErrorCode.INVALID_CURRENCY_RATE,
+                path=(name.upper(), "CURRATE"),
+            ) from None
     return None
 
 
@@ -102,17 +112,23 @@ _COMPATIBLE_PENDING = _PENDING_FIELDS | _OPTIONAL_FIELDS
 def _check_metadata(node: Element, fields: dict[str, Element]) -> None:
     for name in ("memo", "srvrtid", "payeeid"):
         if name in fields and name + "2" in fields:
-            raise ParseError(f"Ambiguous transaction {name}")
+            raise ParseError(
+                f"Ambiguous transaction {name}", code=ErrorCode.CONFLICTING_FIELDS
+            )
     payees = [item for item in node if item.tag in ("name", "payee", "payee2")]
     if len(payees) > 1 or (payees and payees[0].tag == "name" and len(payees[0])):
-        raise ParseError("Ambiguous transaction payee")
+        raise ParseError(
+            "Ambiguous transaction payee", code=ErrorCode.CONFLICTING_FIELDS
+        )
     if payees and payees[0].tag != "name":
         _transaction_fields(payees[0], _PAYEE_FIELDS)
     currencies = [
         item for item in node.iter() if item.tag in ("currency", "origcurrency")
     ]
     if len(currencies) > 1 or (currencies and currencies[0] not in node):
-        raise ParseError("Ambiguous transaction currency")
+        raise ParseError(
+            "Ambiguous transaction currency", code=ErrorCode.CONFLICTING_FIELDS
+        )
     if currencies:
         _transaction_fields(currencies[0], _CURRENCY_FIELDS)
 
@@ -126,7 +142,13 @@ def _transaction_fields(node: Element, names: frozenset[str]) -> dict[str, Eleme
                 or field not in node
                 or (len(field) and field.tag not in ("memo", "memo2"))
             ):
-                raise ParseError(f"Ambiguous transaction {field.tag}")
+                raise ParseError(
+                    f"Ambiguous transaction {field.tag}",
+                    code=ErrorCode.DUPLICATE_FIELD
+                    if field.tag in fields
+                    else ErrorCode.INVALID_STRUCTURE,
+                    path=(field.tag.upper(),),
+                )
             fields[field.tag] = field
     return fields
 
@@ -139,23 +161,41 @@ def parse_transaction(node: Element, options: ParseContext) -> BankTransaction:
         _check_metadata(node, fields)
     amount = fields.get("trnamt")
     if amount is None:
-        raise InvalidTransactionAmount("Missing Transaction Amount")
+        raise ParseError(
+            "Missing Transaction Amount",
+            code=ErrorCode.INVALID_TRANSACTION_AMOUNT,
+            path=("TRNAMT",),
+        )
     try:
         value = parse_decimal(amount)
-    except InvalidOperation as error:
-        raise InvalidTransactionAmount("Invalid Transaction Amount") from error
+    except InvalidOperation:
+        raise ParseError(
+            "Invalid Transaction Amount",
+            code=ErrorCode.INVALID_TRANSACTION_AMOUNT,
+            path=("TRNAMT",),
+        ) from None
     if not text(node, "dtposted"):
-        raise ParseError("Missing Transaction Date")
+        raise ParseError(
+            "Missing Transaction Date",
+            code=ErrorCode.EMPTY_FIELD
+            if "dtposted" in fields
+            else ErrorCode.MISSING_REQUIRED_FIELD,
+            path=("DTPOSTED",),
+        )
     posted = date_field(node, "dtposted", options)
     identifier = text(node, "fitid")
     if not identifier:
-        raise ParseError("Missing FIT id")
+        raise ParseError(
+            "Missing FIT id", code=ErrorCode.MISSING_TRANSACTION_ID, path=("FITID",)
+        )
     destination = None
     targets = (t for t in node.iter() if t.tag in ("bankacctto", "ccacctto"))
     target = next(targets, None)
     if target is not None:
         if target not in node or next(targets, None) is not None:
-            raise ParseError("Ambiguous transfer destination")
+            raise ParseError(
+                "Ambiguous transfer destination", code=ErrorCode.CONFLICTING_FIELDS
+            )
         check_account_fields(target)
         destination = account_ref(
             target,
@@ -174,7 +214,11 @@ def parse_transaction(node: Element, options: ParseContext) -> BankTransaction:
         "DELETE",
         "REPLACE",
     ):
-        raise ParseError("Invalid transaction correction")
+        raise ParseError(
+            "Invalid transaction correction",
+            code=ErrorCode.INVALID_CORRECTION,
+            path=("CORRECTFITID" if correction is None else "CORRECTACTION",),
+        )
     return retain(
         BankTransaction(
             fitid=identifier,
@@ -210,7 +254,20 @@ def _pending(node: Element, options: ParseContext) -> PendingTransaction:
     date = date_field(node, "dttran", options)
     amount = number(node, "trnamt")
     if not kind or not payee or date is None or amount is None:
-        raise ParseError("Incomplete pending transaction")
+        tag = next(
+            key
+            for key, value in (
+                ("TRNTYPE", kind),
+                ("NAME", payee),
+                ("DTTRAN", date),
+                ("TRNAMT", amount),
+            )
+            if value is None
+        )
+        code = missing_code(tag)
+        if node.find(tag.lower()) is not None:
+            code = ErrorCode.INVALID_DATE if tag == "DTTRAN" else ErrorCode.EMPTY_FIELD
+        raise ParseError("Incomplete pending transaction", code=code, path=(tag,))
     return retain(
         PendingTransaction(
             type=_kind(kind),
@@ -232,7 +289,7 @@ def parse_statement(node: Element, options: ParseContext) -> BankStatement:
 
     currency = text(node, "curdef")
     if not currency and first(node, "curdef") is not None:
-        options.warn("Empty currency definition", "curdef")
+        options.warn("Empty currency definition", "curdef", ErrorCode.EMPTY_FIELD)
     pending = node.find("banktranlistp")
     pending_entries = pending.findall("stmttrnp") if pending is not None else []
     posted = next(node.iterfind("banktranlist"), node)

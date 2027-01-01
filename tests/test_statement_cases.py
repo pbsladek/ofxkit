@@ -93,7 +93,10 @@ def test_missing_required_field(
     result = validate_data(data, format=fmt)
     assert not result.valid
     assert any(
-        issue.path[-1] == path and issue.code == "INVALID_STRUCTURE"
+        issue.path[-2:] == (path, field)
+        and issue.tag == field
+        and issue.code
+        == ("INVALID_SECURITY_ID" if field == "UNIQUEID" else "MISSING_REQUIRED_FIELD")
         for issue in result.diagnostics
     )
     with pytest.raises(ParseError, match=path):
