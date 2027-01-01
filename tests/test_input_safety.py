@@ -477,7 +477,7 @@ def test_duplicate_balance_recovery() -> None:
     assert isinstance(statement, BankStatement)
     assert (
         statement.balance is None
-        and len([d.message for d in report.diagnostics if d.code == "INVALID_FIELD"])
+        and len([d.message for d in report.diagnostics if d.code == "DUPLICATE_FIELD"])
         == 1
     )
 

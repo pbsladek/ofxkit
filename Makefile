@@ -9,7 +9,7 @@ release-build:
 	uv export --locked --no-dev --format cyclonedx1.5 --output-file build/release/ofxkit.cdx.json > /dev/null
 
 release-preflight: release-build
-	uv run --locked python -m scripts.release prepare
+	uv run --locked python -m scripts.release prepare --preview
 
 release-runs:
 	gh run list --workflow release.yml

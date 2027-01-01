@@ -2,6 +2,8 @@ from xml.etree.ElementTree import Element
 
 from .._codec.tags import POSITIONS, SECURITIES, TRADES
 from .._validation.rules import field_order
+from ..enums import ErrorCode
+from ..exceptions import SerializationError
 from ..models import (
     InvestmentStatement,
     InvestmentTransaction,
@@ -10,7 +12,7 @@ from ..models import (
     Security,
     SecurityId,
 )
-from .wire import Builder, Value, child
+from .wire import Builder, Value, child, render_entries
 
 _FLAT_ID = ("uniqueid", "uniqueidtype")
 _FLAT_TRADE = _FLAT_ID + (
@@ -34,7 +36,10 @@ def _id(b: Builder, identifier: SecurityId | None) -> Element | None:
 def trade(b: Builder, entry: InvestmentTransaction) -> Element:
     kind = entry.type.lower()
     if kind not in TRADES:
-        raise ValueError("Unknown investment transaction type")
+        raise SerializationError(
+            "Unknown investment transaction type",
+            code=ErrorCode.INVALID_INVESTMENT_TRANSACTION,
+        )
     source = entry._source
     wrapper = (
         "INVBUY"
@@ -103,7 +108,9 @@ def trade(b: Builder, entry: InvestmentTransaction) -> Element:
 def _position(b: Builder, position: Position) -> Element:
     kind = position.security_type.lower()
     if kind not in POSITIONS:
-        raise ValueError("Unknown investment position type")
+        raise SerializationError(
+            "Unknown investment position type", code=ErrorCode.INVALID_POSITION
+        )
     source = position._source
     details = b.node(
         "INVPOS",
@@ -180,7 +187,9 @@ def investment(
     original = child(source, "invposlist")
     if statement.positions or original is not None:
         positions = b.node("INVPOSLIST", original)
-        positions.extend(_position(b, item) for item in statement.positions)
+        positions.extend(
+            render_entries(statement.positions, lambda item: _position(b, item))
+        )
     return b.node(
         "INVSTMTRS",
         source,
@@ -196,7 +205,9 @@ def investment(
 def _security(b: Builder, item: Security) -> Element:
     kind = item.security_type.lower()
     if kind not in SECURITIES:
-        raise ValueError("Unknown security type")
+        raise SerializationError(
+            "Unknown security type", code=ErrorCode.INVALID_ENUM_VALUE
+        )
     info = b.node(
         "SECINFO",
         child(item._source, "secinfo"),
@@ -227,5 +238,5 @@ def securities(b: Builder, report: Report) -> Element | None:
     items = None
     if report.securities or original is not None:
         items = b.node("SECLIST", original, (*SECURITIES, "secinfo"))
-        items.extend(_security(b, item) for item in report.securities)
+        items.extend(render_entries(report.securities, lambda item: _security(b, item)))
     return b.node("SECLISTMSGSRSV1", source, SECLIST=items)

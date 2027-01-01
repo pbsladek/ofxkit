@@ -218,7 +218,7 @@ def test_bad_investment_balances() -> None:
     statement = report.accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
     assert (
-        len([d.message for d in report.diagnostics if d.code == "INVALID_FIELD"]) == 1
+        len([d.message for d in report.diagnostics if d.code == "INVALID_DECIMAL"]) == 1
     )
     assert statement.available_cash is None
     assert statement.buy_power == 10
@@ -283,7 +283,7 @@ def test_partial_statement_recovery() -> None:
     assert isinstance(statement, BankStatement)
     assert statement.start_date is None
     assert statement.end_date == datetime(2024, 4, 2, 15, 45)
-    assert [d.message for d in report.diagnostics if d.code == "INVALID_FIELD"] == [
+    assert [d.message for d in report.diagnostics if d.code == "INVALID_DATE"] == [
         "Invalid dtstart"
     ]
     assert len(statement.transactions) == 1
@@ -307,7 +307,7 @@ def test_empty_broker_id() -> None:
     report = loads(data, mode="recover")
     account = report.accounts[0]
     assert account.account_id == "EXAMPLE"
-    assert [d.message for d in report.diagnostics if d.code == "INVALID_FIELD"] == [
+    assert [d.message for d in report.diagnostics if d.code == "EMPTY_FIELD"] == [
         "Empty brokerid"
     ]
 

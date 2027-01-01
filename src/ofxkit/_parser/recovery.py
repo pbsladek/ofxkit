@@ -1,6 +1,6 @@
 from .._codec.tags import POSITIONS
 from ..diagnostics import Diagnostic
-from ..enums import Action, Severity
+from ..enums import Action, ErrorCode, Severity
 from ..models import AccountIdentity, Report
 
 
@@ -10,8 +10,8 @@ def diagnose(report: Report, diagnostics: list[Diagnostic]) -> None:
     for item in diagnostics:
         if (
             item.action == Action.DISCARDED
-            and item.tag not in POSITIONS
-            and item.tag != "stmttrnp"
+            and item.path[0].lower() not in POSITIONS
+            and item.path[0] != "STMTTRNP"
             and item.entry_index is not None
             and item.account_index is not None
         ):
@@ -31,9 +31,9 @@ def diagnose(report: Report, diagnostics: list[Diagnostic]) -> None:
                 if entry.fitid in seen:
                     diagnostics.append(
                         Diagnostic(
-                            code="DUPLICATE_FITID",
+                            code=ErrorCode.DUPLICATE_FITID,
                             severity=Severity.ERROR,
-                            tag="fitid",
+                            tag="FITID",
                             path=("FITID",),
                             account_index=i,
                             entry_index=index,

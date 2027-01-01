@@ -77,7 +77,7 @@ def test_invalid_grouping_discards_only_bad_record(
         ("c", Decimal(-3)),
     ]
     (bad,) = [d for d in report.diagnostics if d.action == "discarded"]
-    assert bad.tag == "stmttrn" and bad.entry_index == 1
+    assert bad.path == ("STMTTRN", "TRNAMT") and bad.entry_index == 1
     assert "Amount" in bad.message
 
 

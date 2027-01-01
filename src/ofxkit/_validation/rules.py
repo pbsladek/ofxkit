@@ -3,14 +3,16 @@
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from functools import cache, lru_cache
 from pathlib import Path
 from xml.etree.ElementTree import Element
 
-from .._codec.dates import has_standard_date_shape, parse_date
-from .._codec.tags import POSITIONS, TRADES
+from .._codec.dates import date_error, has_standard_date_shape, parse_date
+from .._codec.tags import POSITIONS, SECURITIES, TRADES
+from .._codes import decimal_code, duplicate_code, missing_code
 from ..diagnostics import Diagnostic, ValidationResult
-from ..enums import AccountKind, OfxVersion
+from ..enums import AccountKind, ErrorCode, OfxVersion
 from ..exceptions import UnsupportedVersionError, ValidationError
 from ..models import AccountIdentity, Institution
 from .banking import validate_transaction
@@ -42,25 +44,73 @@ _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)")
 
 def check_headers(headers: Mapping[str, str | None], xml: bool) -> None:
     version = headers.get("VERSION")
-    if set(headers) != set(XML_KEYS if xml else SGML_KEYS):
-        raise ValidationError("Incomplete or unexpected OFX headers")
-    if headers["OFXHEADER"] != ("200" if xml else "100"):
-        raise ValidationError("Invalid OFXHEADER")
+    keys = XML_KEYS if xml else SGML_KEYS
+    if missing := [key for key in keys if key not in headers]:
+        raise ValidationError(
+            f"Missing required OFX headers {', '.join(missing)}",
+            code=ErrorCode.MISSING_HEADER,
+            path=(missing[0],),
+        )
+    if len(headers) != len(keys):
+        raise ValidationError(
+            f"Unexpected OFX header. Allowed headers are {', '.join(keys)}",
+            code=ErrorCode.INVALID_HEADER,
+        )
+    expected = "200" if xml else "100"
+    if headers["OFXHEADER"] != expected:
+        raise ValidationError(
+            f"Invalid OFXHEADER. Expected {expected}",
+            code=ErrorCode.INVALID_HEADER,
+            path=("OFXHEADER",),
+        )
     if not version or version not in OfxVersion or OfxVersion(version).is_xml != xml:
-        raise UnsupportedVersionError("Unsupported OFX VERSION")
-    if headers["SECURITY"] is not None or headers.get("COMPRESSION") is not None:
-        raise ValidationError("Unsupported OFX security or compression")
+        supported = ", ".join(v.value for v in OfxVersion if v.is_xml == xml)
+        raise UnsupportedVersionError(
+            f"Unsupported OFX VERSION. Expected one of {supported} for OFXHEADER {expected}",
+            path=("VERSION",),
+        )
+    for key in ("SECURITY", "COMPRESSION"):
+        if headers.get(key) is not None:
+            raise ValidationError(
+                f"Unsupported OFX header {key}. Expected NONE",
+                code=ErrorCode.UNSUPPORTED_SECURITY
+                if key == "SECURITY"
+                else ErrorCode.UNSUPPORTED_COMPRESSION,
+                path=(key,),
+            )
     for key in ("OLDFILEUID", "NEWFILEUID"):
         if headers[key] is not None and not re.fullmatch(
             r"[A-Za-z0-9-]{1,36}", headers[key] or ""
         ):
-            raise ValidationError("Invalid OFX file UID")
-    if not xml and (
-        headers["DATA"] != "OFXSGML"
-        or headers["ENCODING"] not in ("USASCII", "UTF-8")
-        or headers["CHARSET"] not in (None, "1252", "ISO-8859-1")
-    ):
-        raise ValidationError("Invalid OFX data or encoding")
+            raise ValidationError(
+                f"Invalid OFX header {key}. Use 1 to 36 letters, digits or hyphens",
+                code=ErrorCode.INVALID_HEADER,
+                path=(key,),
+            )
+    if not xml:
+        for key, choices in (
+            ("DATA", ("OFXSGML",)),
+            ("ENCODING", ("USASCII", "UTF-8")),
+            ("CHARSET", (None, "1252", "ISO-8859-1")),
+        ):
+            if headers[key] not in choices:
+                allowed = ", ".join(value or "NONE" for value in choices)
+                raise ValidationError(
+                    f"Invalid OFX header {key}. Expected {allowed}",
+                    code=ErrorCode.INVALID_ENCODING
+                    if key in ("ENCODING", "CHARSET")
+                    else ErrorCode.INVALID_HEADER,
+                    path=(key,),
+                )
+
+
+def duplicate_header(key: str, line: int | None = None) -> ValidationError:
+    return ValidationError(
+        "Malformed or duplicate OFX header. Keep only one occurrence",
+        code=ErrorCode.DUPLICATE_HEADER,
+        path=(key,) if key in SGML_KEYS else (),
+        line=line,
+    )
 
 
 def read_headers(prefix: str, strict: bool) -> dict[str, str | None] | None:
@@ -73,8 +123,13 @@ def read_headers(prefix: str, strict: bool) -> dict[str, str | None] | None:
         pos = 0
         while pos < len(pi[1]):
             attr = (_ATTR if strict else _VENDOR_ATTR).match(pi[1], pos)
-            if not attr or attr[1].upper() in headers:
-                raise ValidationError("Invalid OFX processing instruction")
+            if attr and attr[1].upper() in headers:
+                raise duplicate_header(attr[1].upper())
+            if not attr:
+                raise ValidationError(
+                    "Invalid OFX processing instruction. Check for duplicate attributes and quote each value",
+                    code=ErrorCode.INVALID_HEADER,
+                )
             headers[attr[1].upper()] = (
                 None
                 if attr[3] == "NONE" or (not strict and attr[3].upper() == "NONE")
@@ -83,21 +138,35 @@ def read_headers(prefix: str, strict: bool) -> dict[str, str | None] | None:
             pos = attr.end()
         if strict:
             if declaration is None:
-                raise ValidationError("Missing XML declaration")
+                raise ValidationError(
+                    "Missing XML declaration", code=ErrorCode.MISSING_HEADER
+                )
             check_headers(headers, True)
         return headers
     if not strict:
         return None
     if not prefix.startswith("OFXHEADER:"):
-        raise ValidationError("Missing OFX header or XML declarations")
+        raise ValidationError(
+            "Missing OFX header or XML declarations. Start with OFXHEADER:100 or an XML declaration followed by <?OFX ...?>",
+            code=ErrorCode.MISSING_HEADER,
+        )
     lines = prefix.replace("\r\n", "\n").split("\n")
     if len(lines) < 3 or lines[-2] or lines[-1].strip():
-        raise ValidationError("Expected a blank line after OFX headers")
+        raise ValidationError(
+            "Expected a blank line after OFX headers", code=ErrorCode.INVALID_HEADER
+        )
     headers = {}
-    for line in lines[:-2]:
+    for number, line in enumerate(lines[:-2], 1):
         key, sep, value = line.partition(":")
-        if not sep or not value or key in headers:
-            raise ValidationError("Malformed or duplicate OFX header")
+        if key in headers:
+            raise duplicate_header(key, number)
+        if not sep or not value:
+            raise ValidationError(
+                "Malformed or duplicate OFX header. Use one KEY:VALUE per line",
+                code=ErrorCode.INVALID_HEADER,
+                line=number,
+                path=(key,) if key in SGML_KEYS else (),
+            )
         headers[key] = None if value == "NONE" else value
     check_headers(headers, False)
     return headers
@@ -112,6 +181,10 @@ def _tables() -> dict[str, dict[str, Rule]]:
     with path.open(encoding="utf-8") as stream:
         tables: dict[str, dict[str, Rule]] = json.load(stream)
     return tables
+
+
+def known_tag(name: str) -> bool:
+    return name in _tables()["children"] or name in _tables()["values"]
 
 
 def is_leaf(name: str) -> bool:
@@ -165,13 +238,64 @@ def _valid(value: str, rule: str | frozenset[str]) -> bool:
     )
 
 
+def _field_code(name: str, rule: str | frozenset[str], value: str) -> ErrorCode:
+    if name == "FITID" and not value:
+        return ErrorCode.MISSING_TRANSACTION_ID
+    if name in {"UNIQUEID", "UNIQUEIDTYPE"}:
+        return ErrorCode.INVALID_SECURITY_ID
+    if name == "FID" and not value:
+        return ErrorCode.INVALID_IDENTIFIER
+    if name in {"CORRECTACTION", "CORRECTFITID"}:
+        return ErrorCode.INVALID_CORRECTION
+    if name in {"TRNAMT", "CURRATE"}:
+        return decimal_code(name)
+    if not value:
+        return ErrorCode.EMPTY_FIELD
+    if name in {"ACCTTYPE", "ACCTTYPE2"}:
+        return ErrorCode.INVALID_ACCOUNT_TYPE
+    if isinstance(rule, frozenset):
+        return ErrorCode.INVALID_ENUM_VALUE
+    if rule == "date":
+        return date_error(value)
+    if rule in ("positive", "decimal"):
+        return ErrorCode.INVALID_DECIMAL
+    if rule.startswith("N"):
+        return ErrorCode.INVALID_INTEGER
+    if rule.startswith("A"):
+        return ErrorCode.FIELD_TOO_LONG
+    return ErrorCode.INVALID_FIELD
+
+
+def _field_problem(rule: str | frozenset[str], value: str) -> str:
+    if rule == "empty":
+        return "Expected an empty element"
+    if not value:
+        return "Expected a nonempty value"
+    if isinstance(rule, frozenset):
+        if len(rule) > 24:
+            return "Expected a code from the declared OFX version's list"
+        return "Expected one of " + ", ".join(sorted(rule))
+    if rule == "date":
+        if has_standard_date_shape(value):
+            return "Check the calendar date and time, including any leap second"
+        return (
+            "Expected YYYYMMDD or YYYYMMDDHHMMSS with optional .mmm "
+            "and an optional offset after milliseconds, such as .000[-5:EST]"
+        )
+    if rule in ("positive", "decimal"):
+        kind = "a nonnegative decimal" if rule == "positive" else "a decimal"
+        return f"Expected {kind} of up to 32 characters without grouping or currency symbols"
+    unit = "characters" if rule.startswith("A") else "ASCII digits"
+    return f"Expected at most {rule[1:]} {unit}"
+
+
 _ACCOUNTS = {
     "STMTRS": AccountKind.BANK,
     "CCSTMTRS": AccountKind.CREDIT_CARD,
     "INVSTMTRS": AccountKind.INVESTMENT,
 }
 _LISTINGS = {"BANKACCTINFO", "CCACCTINFO", "INVACCTINFO"}
-_ENTRIES = {t.upper() for t in TRADES | POSITIONS} | {
+_ENTRIES = {t.upper() for t in TRADES | POSITIONS | SECURITIES} | {
     "STMTTRN",
     "STMTTRNP",
     "INVBANKTRAN",
@@ -191,29 +315,42 @@ def _report_errors(
         entry: int | None = None,
     ) -> None:
         nonlocal current
+        if len(diagnostics) >= 100:
+            return
         tag = "OFX" if node is root else node.tag
+        if tag.startswith("INTU.") and tag not in {"INTU.BID", "INTU.USERID"}:
+            tag = "INTU.*"
+        elif not known_tag(tag) and tag not in {"INTU.BID", "INTU.USERID"}:
+            tag = "*"
         if tag in _ACCOUNTS or tag in _LISTINGS:
             current += 1
             account = current
         path = (*path, tag)
         if error := failures.get(node):
+            issue = error.diagnostics[0]
             diagnostics.append(
-                Diagnostic._rejected(
-                    error,
-                    path=path,
+                replace(
+                    issue,
+                    tag=issue.tag or tag,
+                    path=path if issue.path == (tag,) else (*path, *issue.path),
                     account_index=account,
                     entry_index=entry,
                 )
             )
+        if node in ignored:
+            return
         index = 0
         for child in node:
             if child in ignored:
+                if child in failures:
+                    walk(child, path, account, entry)
                 continue
             if child.tag in _ENTRIES and tag in (
                 "BANKTRANLIST",
                 "BANKTRANLISTP",
                 "INVTRANLIST",
                 "INVPOSLIST",
+                "SECLIST",
             ):
                 walk(child, path, account, index)
                 index += 1
@@ -232,19 +369,89 @@ def _structure_error(
     name = "OFX" if node.tag == XML_ROOT else node.tag
     order = field_order(name, version)
     previous = None
-    for child in children:
+    misplaced = None
+    for position, child in enumerate(children, 1):
         if child.tag not in order:
+            hint = f"Check whether this field belongs here in OFX {version}"
+            if child.tag.startswith("INTU."):
+                hint = 'For Intuit extensions use format="qfx"'
+            elif known_tag(child.tag):
+                hint = f"{child.tag} is not allowed here in OFX {version}"
             return node, ValidationError(
-                f"Unexpected field in {name}", code="UNEXPECTED_FIELD"
+                f"Unexpected field in {name} at position {position}. {hint}",
+                code=ErrorCode.UNEXPECTED_FIELD,
             )
-        if previous is not None and order[child.tag] < order[previous.tag]:
-            return child, ValidationError(
-                f"{child.tag} must appear before {previous.tag}",
-                code="INVALID_FIELD_ORDER",
+        if (
+            misplaced is None
+            and previous is not None
+            and order[child.tag] < order[previous.tag]
+            and not (
+                name == "INVTRANLIST"
+                and child.tag.lower() in TRADES
+                and previous.tag.lower() in TRADES
             )
+        ):
+            misplaced = (child, previous)
         previous = child
-    return node, ValidationError(
-        f"Invalid, missing or out-of-order fields in {name}", code="INVALID_STRUCTURE"
+    problem = _sequence_problem(name, children, version, order)
+    if misplaced and problem.code == ErrorCode.INVALID_STRUCTURE:
+        child, prior = misplaced
+        return child, ValidationError(
+            f"{child.tag} must appear before {prior.tag}",
+            code=ErrorCode.INVALID_FIELD_ORDER,
+        )
+    return node, problem
+
+
+def _sequence_problem(
+    name: str, children: Element | list[Element], version: str, order: dict[str, int]
+) -> ValidationError:
+    if name in {"BANKTRANLIST", "BANKTRANLISTP", "INVTRANLIST"}:
+        dates = [tag for tag in order if tag not in _ENTRIES]
+        present = {child.tag for child in children}
+        if absent := [tag for tag in dates if tag not in present]:
+            return ValidationError(
+                f"Missing required {', '.join(absent)} in {name}",
+                code=ErrorCode.MISSING_REQUIRED_FIELD,
+                path=tuple(absent) if len(absent) == 1 else (),
+            )
+    # Bound the extra grammar checks even for a malformed list of thousands of entries.
+    if len(children) <= 64:
+        pattern, _ = _children(name, version)
+        tags = [child.tag for child in children]
+        removable = []
+        for i, tag in enumerate(tags):
+            if pattern.fullmatch("".join(t + "," for t in tags[:i] + tags[i + 1 :])):
+                if tags.count(tag) > 1:
+                    return ValidationError(
+                        f"Repeated {tag} in {name}",
+                        code=duplicate_code(tag),
+                        path=(tag,),
+                    )
+                removable.append(tag)
+        if len(removable) == 2:
+            return ValidationError(
+                f"Use only one of {removable[0]} or {removable[1]} in {name}",
+                code=ErrorCode.CONFLICTING_FIELDS,
+            )
+        missing = []
+        for tag, position in order.items():
+            if tag in tags:
+                continue
+            i = next((i for i, t in enumerate(tags) if order[t] > position), len(tags))
+            if pattern.fullmatch("".join(t + "," for t in tags[:i] + [tag] + tags[i:])):
+                missing.append(tag)
+        if missing:
+            return ValidationError(
+                f"Missing required {' or '.join(missing)} in {name}",
+                code=missing_code(missing[0])
+                if len(missing) == 1
+                else ErrorCode.MISSING_REQUIRED_FIELD,
+                path=tuple(missing) if len(missing) == 1 else (),
+            )
+    return ValidationError(
+        f"Check required fields and mutually exclusive choices for OFX {version} in {name}",
+        code=ErrorCode.INVALID_STRUCTURE,
     )
 
 
@@ -254,12 +461,13 @@ def validate(
     *,
     writing: bool = False,
     extensions: set[Element] | None = None,
+    extension_failures: dict[Element, ValidationError] | None = None,
 ) -> list[tuple[Element, list[Element]]]:
     """Check a tree and return legacy import filters without modifying the input."""
     filters: list[tuple[Element, list[Element]]] = []
     failures: dict[Element, ValidationError] = {}
     if root.tag != "OFX" and not (root.tag == XML_ROOT and version.startswith("2")):
-        raise ValidationError("Expected OFX root")
+        raise ValidationError("Expected OFX root", code=ErrorCode.INVALID_ROOT)
     tables = _tables()
     legacy = version.startswith("1") and not writing
     identifiers: dict[AccountIdentity, set[str]] = {}
@@ -274,7 +482,9 @@ def validate(
         name = "OFX" if node is root else node.tag
         value = (node.text or "").strip()
         if node.attrib:
-            raise ValidationError("Unexpected OFX attributes")
+            raise ValidationError(
+                "Unexpected OFX attributes", code=ErrorCode.INVALID_STRUCTURE
+            )
         if name in tables["values"]:
             rule = (
                 "SVCSTATUS2"
@@ -288,16 +498,24 @@ def validate(
                 and re.search(r"\s\[", value)
             )
             if spaced_offset or len(node) or not _valid(value, constraint):
+                if len(node):
+                    reason = "Expected a value without child elements"
+                elif spaced_offset:
+                    reason = "Remove whitespace before the time zone offset"
+                else:
+                    reason = _field_problem(constraint, value)
                 raise ValidationError(
-                    f"Invalid {name}",
-                    code="INVALID_TRANSACTION_AMOUNT"
-                    if name == "TRNAMT"
-                    else "INVALID_FIELD",
+                    f"Invalid {name}. {reason}",
+                    code=ErrorCode.INVALID_STRUCTURE
+                    if len(node)
+                    else _field_code(name, constraint, value),
                 )
             return
         pattern, allowed = _children(name, version)
         if value or any((child.tail or "").strip() for child in node):
-            raise ValidationError(f"Mixed text in {name}")
+            raise ValidationError(
+                f"Mixed text in {name}", code=ErrorCode.INVALID_STRUCTURE
+            )
         children: Element | list[Element] = node
         if extensions:
             children = [c for c in node if c not in extensions]
@@ -353,7 +571,7 @@ def validate(
                 identifier = node.find("FITID")
                 assert identifier is not None
                 failures[identifier] = ValidationError(
-                    "Duplicate FITID within account", code="DUPLICATE_FITID"
+                    "Duplicate FITID within account", code=ErrorCode.DUPLICATE_FITID
                 )
             seen.add(fitid)
 
@@ -361,6 +579,8 @@ def validate(
         visit(root, set())
     except ValidationError as error:
         failures[root] = error
+    if extension_failures:
+        failures.update(extension_failures)
     if failures:
         ignored = set(extensions or ())
         for parent, kept in filters:

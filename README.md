@@ -45,6 +45,6 @@ report = ofxkit.load("tests/fixtures/synthetic/bank.qfx", format="qfx")
 ofxkit.dump(report, "copy.qfx")
 ```
 
-[Documentation](https://github.com/pbsladek/ofxkit/tree/main/docs) · [MIT license](https://github.com/pbsladek/ofxkit/blob/main/LICENSE)
+[Documentation](https://github.com/pbsladek/ofxkit/tree/main/docs) · [Changelog](https://github.com/pbsladek/ofxkit/blob/main/CHANGELOG.md) · [MIT license](https://github.com/pbsladek/ofxkit/blob/main/LICENSE)
 
 Based on [ofxparse](https://github.com/jseutter/ofxparse).

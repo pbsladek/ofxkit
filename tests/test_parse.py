@@ -939,13 +939,17 @@ class TestEmptyTagsOFXv102(TestCase):
 
         assert isinstance(ofx.accounts[0].statement, BankStatement)
         self.assertEqual(
-            [d.tag for d in ofx.diagnostics if d.code == "INVALID_FIELD"],
-            ["curdef", "balamt"],
+            [
+                (d.tag, d.code)
+                for d in ofx.diagnostics
+                if d.action == "repaired" and d.tag
+            ],
+            [("CURDEF", "EMPTY_FIELD"), ("BALAMT", "INVALID_DECIMAL")],
         )
         (issue,) = [d for d in ofx.diagnostics if d.action == "discarded"]
         self.assertEqual(
-            (issue.tag, issue.entry_index, issue.message),
-            ("stmttrn", 0, "Missing FIT id"),
+            (issue.path, issue.entry_index, issue.message),
+            (("STMTTRN", "FITID"), 0, "Missing FIT id"),
         )
         self.assertEqual(ofx.accounts[0].statement.transactions, [])
 
@@ -1076,7 +1080,10 @@ class TestGracefulFailures(TestCase):
         assert isinstance(statement, BankStatement)
         self.assertEqual(len(statement.transactions), 0)
         self.assertEqual(ofx.discarded_count, 3)
-        self.assertEqual(sum(d.code == "INVALID_FIELD" for d in ofx.diagnostics), 0)
+        self.assertEqual(
+            sum(d.action == "repaired" and d.tag is not None for d in ofx.diagnostics),
+            0,
+        )
 
         # Test that it raises an error otherwise.
         with open_file("fail_nice/date_missing.ofx") as f:

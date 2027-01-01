@@ -318,9 +318,10 @@ def test_compatibility_unwrapped_cash_and_security_and_recovery() -> None:
     report = loads(source, mode="recover")
     statement = report.accounts[0].statement
     assert isinstance(statement, InvestmentStatement)
-    assert [
-        e.tag for e in [d for d in report.diagnostics if d.action == "discarded"]
-    ] == ["invbanktran", "buyopt"]
+    assert [d.path[0] for d in report.diagnostics if d.action == "discarded"] == [
+        "INVBANKTRAN",
+        "BUYOPT",
+    ]
     data = dumps(report, mode="compatible", allow_data_loss=True)
     assert "error" not in data and data.count("<INVBANKTRAN>") == 1
     assert len(report.securities) == 1
@@ -375,9 +376,17 @@ def test_invalid_security_requires_explicit_recovery(change: str, reason: str) -
         loads(broken, mode="compatible")
     recovered = loads(broken, mode="recover")
     (issue,) = recovered.diagnostics
-    assert (issue.code, issue.tag, issue.entry_index, issue.account_index) == (
-        "DISCARDED_ENTRY",
-        "optinfo",
+    expected = {
+        "missing-id": "INVALID_SECURITY_ID",
+        "duplicate-id": "DUPLICATE_FIELD",
+        "duplicate-info": "DUPLICATE_FIELD",
+        "missing-info": "MISSING_REQUIRED_FIELD",
+        "invalid-price": "INVALID_DECIMAL",
+    }
+    assert issue.action == "discarded"
+    assert (issue.code, issue.path[0], issue.entry_index, issue.account_index) == (
+        expected[change],
+        "OPTINFO",
         2,
         None,
     )
@@ -449,7 +458,11 @@ def test_security_reference_must_be_unambiguous(tag: str, field: str) -> None:
         loads(broken, mode="compatible")
     recovered = loads(broken, mode="recover")
     (issue,) = recovered.diagnostics
-    assert (issue.tag, issue.entry_index, issue.action) == (tag.lower(), 0, "discarded")
+    assert (issue.path, issue.entry_index, issue.action) == (
+        (tag, field),
+        0,
+        "discarded",
+    )
     (plan,) = original.investment_accounts
     assert plan.statement is not None
     if tag == "BUYOTHER":

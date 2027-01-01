@@ -35,7 +35,7 @@ import ofxkit
 
 result = ofxkit.validate("tests/fixtures/synthetic/bank.qfx", format="qfx")
 for error in result.errors:
-    print(error.code, error.path, error.account_index, error.entry_index)
+    print(error)
 result.raise_for_errors()
 ```
 
@@ -57,13 +57,22 @@ earlier. File access errors and invalid arguments still raise exceptions.
 text input, encoding comes from the declaration or header defaults. Changing
 headers or records leaves the snapshot intact. `report.diagnostics`,
 `report.discarded_count` and `report.is_complete` expose the same history.
-Each diagnostic has a `code`, `severity`,
-`message`, `action` and optional location information. `path` identifies
-the relevant tags when known. `account_index` and `entry_index` start at
-zero. Entry indices refer to the original transaction, pending or position
-list. During report validation, indices refer to the current model, even
+
+Each diagnostic has a typed `code`, `category`, `severity`, `action`, `message`
+and `hint`. The selected `format` and recognized `version` are included when
+known. Early failures can occur before the reader recognizes the version.
+`tag` identifies the affected field. `path` is a tuple of uppercase tags.
+A strict path usually starts at the root. A recovery path can start at the
+affected entry. If a missing field is unambiguous, its tag ends the path.
+Otherwise the diagnostic identifies its containing element. Unknown names
+may be omitted or masked with `*` or `INTU.*`.
+
+`account_index` and `entry_index` start at zero. Entry indices refer
+to the original posted, pending, position or security list. Security issues
+have no account index. When available, `line` and `column` start at one and
+refer to decoded text. During report validation, indices refer to the current model, even
 when export groups accounts into a different order. Check the
-[code reference](standards.md#recovery-and-diagnostics).
+[error code reference](errors.md).
 
 ## Supported imports
 
@@ -83,9 +92,64 @@ implementation files. The package ships inline types and a `py.typed` marker.
 ## Exceptions
 
 Catch `OfxError` for statement processing errors. Each has a machine-readable
-`code`. `ParseError` includes `EncodingError`, `StructureError`,
+`code` and a `diagnostics` tuple. `ParseError` includes `EncodingError`, `StructureError`,
 `UnsupportedVersionError`, `ValidationError` and `ResourceLimitError`.
 Validation can fail during import or export. `SerializationError` signals a
 report that cannot be written, including unacknowledged discarded entries.
 Invalid arguments can raise `ValueError` or `TypeError`. Filesystem errors
 retain their normal Python types, including `FileExistsError`.
+
+## Handling a failure
+
+If you need the parsed report, call `load` or `loads` once and catch
+`OfxError`. For a check without a report, use [validation](#validation).
+
+```python
+import ofxkit
+
+try:
+    report = ofxkit.load("statement.qfx", format="qfx")
+except ofxkit.OfxError as error:
+    for issue in error.diagnostics:
+        print(issue, issue.hint)
+except OSError:
+    print("Could not open or read the statement.")
+else:
+    print(len(report.accounts))
+```
+
+`str(error)` shows the first failure and the number of additional errors.
+`str(issue)` describes one issue. For example, an invalid posted amount
+in the first account can produce
+
+```text
+[INVALID_TRANSACTION_AMOUNT] Invalid TRNAMT. Expected a decimal of up to 32 characters without grouping or currency symbols (OFX/BANKMSGSRSV1/STMTTRNRS/STMTRS/BANKTRANLIST/STMTTRN/TRNAMT, account 0, entry 0)
+```
+
+Use `issue.code` and `issue.action` for application logic. Wording may change.
+If strict mode rejects a file, inspect the declared version and the indicated
+field in the original download. For an unexpected Intuit field, check whether
+the file needs `format="qfx"`. For known bank formatting deviations, you can
+explicitly retry in [compatible mode](reading.md#choosing-a-format-and-mode).
+Recovery can discard entries. Review the diagnostics before using totals.
+
+## Debug logging
+
+ofxkit uses the `ofxkit` logger at `DEBUG` level and installs no handlers.
+For a standalone script, enable its messages with
+
+```python
+import logging
+
+logging.basicConfig(level=logging.WARNING)
+logging.getLogger("ofxkit").setLevel(logging.DEBUG)
+```
+
+Parsing, serialization and editor reads and writes emit a summary when they
+complete or raise an `OfxError`. A logging handler can read `record.ofxkit`
+as a dictionary with the stage, outcome, mode, format, recognized version,
+and diagnostic, repair, rejection and discard counts. The first error or
+warning contributes its code, category, field, indices, text position and
+resource when available. The logger omits filenames, field values, document
+text and tracebacks. Keep uploaded files, report objects and
+tracebacks that capture local variables out of application logs.

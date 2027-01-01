@@ -1,5 +1,8 @@
 # Migrating from ofxparse or the initial ofxkit prototype
 
+For changes between published ofxkit versions and pending upgrades, see the
+[changelog](../CHANGELOG.md).
+
 ## Breaking changes in ofxkit
 
 | Previous API | Current API |

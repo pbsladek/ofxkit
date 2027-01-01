@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ._codec.dates import format_date, parse_date
+from ._codec.dates import date_error, format_date, parse_date
 from ._codec.decimals import format_decimal, parse_decimal
 from ._codec.encoding import encode
 from ._codec.reader import (
@@ -15,15 +15,16 @@ from ._codec.reader import (
     validated_tree,
 )
 from ._codec.xml import compatible_xml
+from ._codes import decimal_code, duplicate_code, missing_code
 from ._context import WriteOptions
 from ._io import Input, input_stream, write_file
 from ._output import checked_output, document_header
-from ._qfx import check_editor_qfx
-from ._validation.rules import XML_ROOT, field_order
+from ._qfx import check_compatible_extensions, check_editor_qfx
+from ._validation.rules import XML_ROOT, field_order, known_tag
 from ._writer.wire import render
 from .diagnostics import Diagnostic, ValidationResult
-from .enums import FileFormat, Format, ParseMode, WriteMode
-from .exceptions import OfxError, StructureError
+from .enums import ErrorCode, FileFormat, Format, ParseMode, WriteMode
+from .exceptions import OfxError, SerializationError, StructureError
 from .models import Headers
 
 
@@ -36,9 +37,16 @@ def _name(tag: str) -> str:
 class Element:
     """An editable view of one element in the document tree."""
 
-    __slots__ = ("_headers", "_node")
+    __slots__ = ("_format", "_headers", "_node")
 
-    def __init__(self, node: ET.Element, headers: Headers | None = None) -> None:
+    def __init__(
+        self,
+        node: ET.Element,
+        headers: Headers | None = None,
+        *,
+        format: FileFormat | None = None,
+    ) -> None:
+        self._format = format
         self._node = node
         self._headers = headers if headers is not None else Headers()
 
@@ -53,26 +61,45 @@ class Element:
     def find(self, name: str) -> Element | None:
         """Find the first matching descendant."""
         node = self._node.find(".//" + _name(name))
-        return Element(node, self._headers) if node is not None else None
+        return (
+            Element(node, self._headers, format=self._format)
+            if node is not None
+            else None
+        )
 
     def findall(self, name: str) -> list[Element]:
         return [
-            Element(item, self._headers)
+            Element(item, self._headers, format=self._format)
             for item in self._node.iterfind(".//" + _name(name))
         ]
+
+    def _field_error(self, name: str, code: ErrorCode, message: str) -> StructureError:
+        tag = name.upper()
+        path = (tag,) if known_tag(tag) or tag in ("INTU.BID", "INTU.USERID") else ()
+        return StructureError(
+            message,
+            code=code,
+            path=path,
+            format=self._format,
+            version=self._headers.version,
+        )
 
     def _single(self, name: str) -> ET.Element | None:
         children = self._node.findall(_name(name))
         if len(children) > 1:
-            raise StructureError("Expected a unique direct child")
+            raise self._field_error(
+                name, duplicate_code(name.upper()), "Expected a unique direct child"
+            )
         return children[0] if children else None
 
     def require(self, name: str) -> Element:
         """Return one direct child, raising if missing or ambiguous."""
         child = self._single(name)
         if child is None:
-            raise StructureError("Missing required field")
-        return Element(child, self._headers)
+            raise self._field_error(
+                name, missing_code(name.upper()), "Missing required field"
+            )
+        return Element(child, self._headers, format=self._format)
 
     def remove_field(self, name: str) -> None:
         if (child := self._single(name)) is not None:
@@ -84,25 +111,40 @@ class Element:
         try:
             return parse_decimal(child)
         except InvalidOperation:
-            raise StructureError("Invalid decimal field") from None
+            raise self._field_error(
+                name, decimal_code(name.upper()), "Invalid decimal field"
+            ) from None
 
     def set_decimal(self, name: str, value: Decimal) -> None:
-        self.set_text(name, format_decimal(value, _name(name)))
+        tag = _name(name)
+        try:
+            result = format_decimal(value, tag)
+        except ValueError:
+            raise self._field_error(
+                tag, decimal_code(tag), "Invalid decimal field"
+            ) from None
+        self.set_text(tag, result)
 
     def get_datetime(self, name: str) -> date | None:
         if (child := self._single(name)) is None:
             return None
         if len(child):
-            raise StructureError("Expected scalar date")
+            raise self._field_error(
+                name, ErrorCode.INVALID_STRUCTURE, "Expected scalar date"
+            )
         try:
             return parse_date(child.text or "")
         except ValueError, OverflowError:
-            raise StructureError("Invalid date field") from None
+            raise self._field_error(
+                name, date_error(child.text or ""), "Invalid date field"
+            ) from None
 
     def set_datetime(self, name: str, value: date) -> None:
-        self.set_text(
-            name, format_date(value, strict=True, original=self.get_text(name))
-        )
+        try:
+            result = format_date(value, strict=True, original=self.get_text(name))
+        except SerializationError as error:
+            raise self._field_error(name, error.code, error.args[0]) from None
+        self.set_text(name, result)
 
     def get_text(self, name: str) -> str | None:
         """Read one direct scalar child without creating it."""
@@ -110,7 +152,9 @@ class Element:
         if child is None:
             return None
         if len(child):
-            raise StructureError("Expected a scalar field")
+            raise self._field_error(
+                name, ErrorCode.INVALID_STRUCTURE, "Expected a scalar field"
+            )
         return child.text or ""
 
     def set_text(self, name: str, value: str) -> None:
@@ -119,7 +163,9 @@ class Element:
         if child is None:
             self.add(name, value)
         elif len(child):
-            raise StructureError("Expected a scalar field")
+            raise self._field_error(
+                name, ErrorCode.INVALID_STRUCTURE, "Expected a scalar field"
+            )
         else:
             child.text = value
 
@@ -137,7 +183,7 @@ class Element:
                 self._node.append(child)
         else:
             self._node.append(child)
-        return Element(child, self._headers)
+        return Element(child, self._headers, format=self._format)
 
     def remove(self, child: Element) -> None:
         self._node.remove(child._node)
@@ -149,7 +195,7 @@ class Editor(Element):
     __slots__ = ("_config", "_diagnostics")
 
     def __init__(self, *, format: Format = "ofx", mode: WriteMode = "strict") -> None:
-        super().__init__(ET.Element("OFX"))
+        super().__init__(ET.Element("OFX"), format=FileFormat(format))
         self._config = WriteOptions(format=FileFormat(format), mode=ParseMode(mode))
         self._diagnostics: tuple[Diagnostic, ...] = ()
 
@@ -192,29 +238,48 @@ class Editor(Element):
         return doc
 
     def _read(self, data: Source) -> None:
-        source = OfxPreprocessedFile(
-            data, strict=self._config.strict, qfx=self._config.qfx
-        )
+        diagnostics: list[Diagnostic] = []
+        with self._config.operation("editor.read", diagnostics) as operation:
+            source = OfxPreprocessedFile(
+                data,
+                strict=self._config.strict,
+                qfx=self._config.qfx,
+                diagnostics=diagnostics,
+                operation=operation,
+            )
+            self._parse(source)
+            self._diagnostics = operation.bind(source.diagnostics)
+
+    def _parse(self, source: OfxPreprocessedFile) -> None:
         self.headers = source.headers
         if self._config.strict:
             root = validated_tree(source, writing=not self._config.qfx)
         else:
+            start = source.text.find("<")
+            if start < 0:
+                raise StructureError("Missing OFX root", code=ErrorCode.INVALID_ROOT)
             try:
                 root = compatible_xml(
-                    source.text[source.text.index("<") :],
+                    source.text[start:],
                     source.diagnostics,
                     MAX_INPUT_SIZE,
                 )
-            except (ET.ParseError, ValueError) as error:
-                raise StructureError("Invalid OFX tree") from error
+            except OfxError:
+                raise
+            except ET.ParseError, ValueError:
+                raise StructureError(
+                    "Invalid OFX tree", code=ErrorCode.MALFORMED_MARKUP
+                ) from None
             if root.tag == XML_ROOT:
                 root.tag = "OFX"
             if root.tag.upper() != "OFX":
-                raise StructureError("Missing OFX root")
+                raise StructureError("Missing OFX root", code=ErrorCode.INVALID_ROOT)
+            if self._config.qfx:
+                check_compatible_extensions(root, source.diagnostics)
             for node in root.iter():
                 node.tag = _name(node.tag)
                 if node is not root and node.tag == "OFX":
-                    raise StructureError("Nested OFX root")
+                    raise StructureError("Nested OFX root", code=ErrorCode.INVALID_ROOT)
                 if node.attrib:
                     raise StructureError("Unexpected OFX attributes")
                 if (node.tail or "").strip() or (
@@ -227,11 +292,10 @@ class Editor(Element):
             if node.text:
                 node.text = node.text.strip()
         self._node = root
-        self._diagnostics = tuple(source.diagnostics)
 
-    def _serialize(self, config: WriteOptions) -> str:
+    def _render(self, config: WriteOptions) -> str:
         if self.xml.tag != "OFX":
-            raise StructureError("Expected OFX root")
+            raise StructureError("Expected OFX root", code=ErrorCode.INVALID_ROOT)
         try:
             header, xml = document_header(self.headers, config.strict)
             body = render(self.xml, 0, xml, xml and config.strict)
@@ -241,8 +305,9 @@ class Editor(Element):
                     for child in self.xml.iter()
                     if child is not self.xml
                 ):
-                    raise StructureError("Nested OFX root")
+                    raise StructureError("Nested OFX root", code=ErrorCode.INVALID_ROOT)
                 if config.qfx:
+                    check_compatible_extensions(self.xml, [])
                     check_editor_qfx(self.xml)
             return checked_output(header + "\r\n" + body, config)
         except OfxError:
@@ -253,18 +318,21 @@ class Editor(Element):
     def validate(self) -> ValidationResult:
         """Validate the current tree for strict export, even after compatible import."""
         try:
-            encode(
-                self._serialize(WriteOptions(format=self._config.format)), self.headers
-            )
+            self._encode(WriteOptions(format=self._config.format))
         except OfxError as error:
             return ValidationResult._failure(error)
         return ValidationResult()
 
     def dumps(self) -> str:
-        return self._serialize(self._config)
+        with self._config.operation("editor.serialize", version=self.headers.version):
+            return self._render(self._config)
+
+    def _encode(self, config: WriteOptions) -> bytes:
+        with config.operation("editor.serialize", version=self.headers.version):
+            return encode(self._render(config), self.headers)
 
     def dump_bytes(self) -> bytes:
-        return encode(self.dumps(), self._headers)
+        return self._encode(self._config)
 
     def save(
         self, destination: str | os.PathLike[str], *, overwrite: bool = False

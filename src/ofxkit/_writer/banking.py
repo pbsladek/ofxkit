@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 from xml.etree.ElementTree import Element
 
-from ..enums import AccountKind
+from ..enums import AccountKind, ErrorCode
 from ..exceptions import SerializationError
 from ..models import (
     Account,
@@ -15,11 +15,12 @@ from ..models import (
     Currency,
     InvestmentAccount,
     InvestmentStatement,
+    InvestmentTransaction,
     PendingTransaction,
     TransferDestination,
 )
 from .investment import investment, trade
-from .wire import Builder, child
+from .wire import Builder, child, render_entries
 
 _MESSAGES = {
     AccountKind.BANK: ("BANKMSGSRSV1", "STMTTRNRS", "STMTRS"),
@@ -79,7 +80,11 @@ class BankingWriter(Builder):
 
     def transaction(self, trn: BankTransaction) -> Element:
         if not trn.fitid.strip():
-            raise ValueError("Missing transaction ID")
+            raise SerializationError(
+                "Missing transaction ID",
+                code=ErrorCode.MISSING_TRANSACTION_ID,
+                path=("STMTTRN", "FITID"),
+            )
         source = trn._source
         if source is not None and source.tag == "invbanktran":
             source = child(source, "stmttrn")
@@ -151,31 +156,28 @@ class BankingWriter(Builder):
             else None
         )
 
+    def _investment_entry(
+        self, entry: BankTransaction | InvestmentTransaction
+    ) -> Element:
+        if isinstance(entry, BankTransaction):
+            source = entry._source
+            return self.node(
+                "INVBANKTRAN",
+                source if source is not None and source.tag == "invbanktran" else None,
+                STMTTRN=self.transaction(entry),
+                SUBACCTFUND=entry.sub_account_fund,
+            )
+        return trade(self, entry)
+
     def statement(self, account: Account) -> Element:
         statement = account.statement
         name = _MESSAGES[account.kind][2]
         if account.kind == AccountKind.INVESTMENT and isinstance(
             statement, InvestmentStatement
         ):
-            entries = []
-            for entry in statement.transactions:
-                if isinstance(entry, BankTransaction):
-                    wrapper = (
-                        entry._source
-                        if entry._source is not None
-                        and entry._source.tag == "invbanktran"
-                        else None
-                    )
-                    entries.append(
-                        self.node(
-                            "INVBANKTRAN",
-                            wrapper,
-                            STMTTRN=self.transaction(entry),
-                            SUBACCTFUND=entry.sub_account_fund,
-                        )
-                    )
-                else:
-                    entries.append(trade(self, entry))
+            entries = list(
+                render_entries(statement.transactions, self._investment_entry)
+            )
             return investment(self, statement, self.account(account), entries)
         if not isinstance(statement, BankStatement) or isinstance(
             account, InvestmentAccount
@@ -204,7 +206,9 @@ class BankingWriter(Builder):
                 DTSTART=statement.start_date,
                 DTEND=statement.end_date,
             )
-            transactions.extend(self.transaction(t) for t in statement.transactions)
+            transactions.extend(
+                render_entries(statement.transactions, self.transaction)
+            )
         pending = None
         if statement.pending_as_of or statement.pending_transactions:
             pending = self.node(
@@ -212,7 +216,7 @@ class BankingWriter(Builder):
                 child(statement._source, "banktranlistp"),
                 DTASOF=statement.pending_as_of,
             )
-            pending.extend(self.pending(t) for t in statement.pending_transactions)
+            pending.extend(render_entries(statement.pending_transactions, self.pending))
         return self.node(
             name,
             statement._source,
