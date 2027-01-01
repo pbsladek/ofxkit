@@ -3,18 +3,22 @@
 ofxkit reads, edits and writes OFX and QFX statements for bank, credit card
 and investment accounts. Requires Python 3.14+.
 
+```sh
+uv add ofxkit
+```
+
 | Format | Supported versions |
 | --- | --- |
 | OFX SGML | 1.0.2, 1.0.3, 1.6 |
 | OFX XML | 2.0.3, 2.1.1, 2.2, 2.3 |
-| QFX | The OFX versions above with [supported Intuit fields](docs/standards.md#qfx) |
+| QFX | The OFX versions above with [supported Intuit fields](https://github.com/pbsladek/ofxkit/blob/main/docs/standards.md#qfx) |
 
 Files can contain multiple accounts, posted transactions, corrections,
 balances, trades, positions and securities. OFX 2.2 and 2.3 also support
 pending bank and card transactions.
 
 Strict OFX validation is the default. Use `mode="compatible"` for
-[imperfect downloads](docs/reading.md#recovering-incomplete-statements).
+[imperfect downloads](https://github.com/pbsladek/ofxkit/blob/main/docs/reading.md#recovering-incomplete-statements).
 
 ## Examples
 
@@ -41,6 +45,6 @@ report = ofxkit.load("tests/fixtures/synthetic/bank.qfx", format="qfx")
 ofxkit.dump(report, "copy.qfx")
 ```
 
-[Documentation](docs/) · [MIT license](LICENSE)
+[Documentation](https://github.com/pbsladek/ofxkit/tree/main/docs) · [MIT license](https://github.com/pbsladek/ofxkit/blob/main/LICENSE)
 
 Based on [ofxparse](https://github.com/jseutter/ofxparse).

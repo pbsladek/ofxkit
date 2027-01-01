@@ -13,6 +13,12 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = ["beautifulsoup4>=4.12"]
 
+[project.urls]
+Repository = "https://github.com/pbsladek/ofxkit"
+Documentation = "https://github.com/pbsladek/ofxkit/tree/main/docs"
+Issues = "https://github.com/pbsladek/ofxkit/issues"
+Changelog = "https://github.com/pbsladek/ofxkit/blob/main/CHANGELOG.md"
+
 [dependency-groups]
 dev = [
     "coverage>=7.10",

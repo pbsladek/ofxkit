@@ -24,6 +24,7 @@ project root, then start `uv run python`. The package excludes test files.
 ## Contributing
 
 - [Development, tests and packaging](development.md)
+- [Publishing a release](releasing.md)
 - [Test data sources and fixture review](fixtures.md)
 - [OFX references and offline schema checks](../references/ofx/README.md)
 - [Upstream issues and compatibility decisions](upstream.md)
